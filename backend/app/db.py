@@ -6,7 +6,7 @@ from collections.abc import Generator
 from typing import Annotated
 
 from fastapi import Depends, Request
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.orm import Session as OrmSession
@@ -21,7 +21,24 @@ class Base(DeclarativeBase):
 def create_database_engine(settings: Settings) -> Engine:
     """Create an engine lazily; importing config or models never connects to PostgreSQL."""
 
-    return create_engine(settings.database_url, pool_pre_ping=True)
+    engine = create_engine(settings.database_url, pool_pre_ping=True)
+
+    @event.listens_for(engine, "connect")
+    def set_connection_timezone(dbapi_connection, _connection_record) -> None:
+        """Keep ORM timestamp values as UTC instants without rewriting URL options.
+
+        PostgreSQL's session time zone controls how ``timestamptz`` values are
+        materialized by psycopg.  A non-UTC ZoneInfo object can make Python
+        subtraction use wall-clock arithmetic over a DST boundary.  This runs
+        after the URL's driver options have selected the connection and leaves
+        settings such as a test schema's ``search_path`` intact.
+        """
+
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute("SET TIME ZONE 'UTC'")
+        dbapi_connection.commit()
+
+    return engine
 
 
 def create_session_factory(engine: Engine) -> sessionmaker[OrmSession]:

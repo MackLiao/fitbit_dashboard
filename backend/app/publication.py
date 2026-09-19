@@ -973,9 +973,11 @@ def _validate_interval(
 ) -> None:
     if start.tzinfo is None or end.tzinfo is None:
         raise PublicationValidationError(f"{label} timestamps must be timezone-aware")
-    if end <= start:
+    start_utc = _utc_instant(start)
+    end_utc = _utc_instant(end)
+    if end_utc <= start_utc:
         raise PublicationValidationError(f"{label} end_time must be after start_time")
-    if end - start > MAX_INTERVAL_DURATION:
+    if end_utc - start_utc > MAX_INTERVAL_DURATION:
         raise PublicationValidationError(f"{label} interval exceeds the supported 36-hour duration")
     if type(start_offset) is not int or type(end_offset) is not int:
         raise PublicationValidationError(f"{label} offsets must be whole seconds")
@@ -986,7 +988,13 @@ def _validate_interval(
 
 
 def _local_date(instant: datetime, offset_seconds: int) -> date:
-    return (instant.astimezone(UTC) + timedelta(seconds=offset_seconds)).date()
+    return (_utc_instant(instant) + timedelta(seconds=offset_seconds)).date()
+
+
+def _utc_instant(instant: datetime) -> datetime:
+    """Normalize an aware model timestamp before physical-time comparisons."""
+
+    return instant.astimezone(UTC)
 
 
 def _publish_sleep_sessions(
@@ -1239,8 +1247,8 @@ def _load_relevant_current_sleep_sessions(
     """Lock source-key replacements and a bounded interval window for overlap checks."""
 
     keys = sorted({(item.source_origin, item.source_key) for item in incoming})
-    earliest_start = min(item.start_time_utc for item in incoming)
-    latest_end = max(item.end_time_utc for item in incoming)
+    earliest_start = min(_utc_instant(item.start_time_utc) for item in incoming)
+    latest_end = max(_utc_instant(item.end_time_utc) for item in incoming)
     result: dict[tuple[str, str], tuple[CurrentSleepSession, SleepSessionRevision]] = {}
     # Current sleep sessions are duration-capped, so this envelope is sufficient
     # to find every potentially overlapping existing session without scanning a
@@ -1312,12 +1320,13 @@ def _validate_sleep_overlaps(
         (candidate.source_origin, candidate.source_key) for candidate, _, _ in accepted
     }
     intervals: list[tuple[datetime, datetime]] = [
-        (revision.start_time_utc, revision.end_time_utc)
+        (_utc_instant(revision.start_time_utc), _utc_instant(revision.end_time_utc))
         for key, (_, revision) in current.items()
         if key not in replacing_keys
     ]
     intervals.extend(
-        (candidate.start_time_utc, candidate.end_time_utc) for candidate, _, _ in accepted
+        (_utc_instant(candidate.start_time_utc), _utc_instant(candidate.end_time_utc))
+        for candidate, _, _ in accepted
     )
     for index, (start, end) in enumerate(sorted(intervals)):
         for other_start, other_end in sorted(intervals)[index + 1 :]:
@@ -1376,6 +1385,8 @@ def _validate_sleep_session(candidate: SleepSession) -> None:
                 raise PublicationValidationError(
                     "sleep summary values must fit non-negative signed 64-bit storage"
                 )
+    candidate_start = _utc_instant(candidate.start_time_utc)
+    candidate_end = _utc_instant(candidate.end_time_utc)
     previous_end: datetime | None = None
     allowed_stage_types = {"awake", "deep", "light", "rem", "unknown", "asleep", "restless"}
     for stage in candidate.stages:
@@ -1383,16 +1394,15 @@ def _validate_sleep_session(candidate: SleepSession) -> None:
             raise PublicationValidationError("sleep stage type is unsupported")
         if stage.start_time_utc.tzinfo is None or stage.end_time_utc.tzinfo is None:
             raise PublicationValidationError("sleep stage timestamps must be timezone-aware")
-        if stage.end_time_utc <= stage.start_time_utc:
+        stage_start = _utc_instant(stage.start_time_utc)
+        stage_end = _utc_instant(stage.end_time_utc)
+        if stage_end <= stage_start:
             raise PublicationValidationError("sleep stage end_time must be after start_time")
-        if (
-            stage.start_time_utc < candidate.start_time_utc
-            or stage.end_time_utc > candidate.end_time_utc
-        ):
+        if stage_start < candidate_start or stage_end > candidate_end:
             raise PublicationValidationError("sleep stage falls outside its session")
-        if previous_end is not None and stage.start_time_utc < previous_end:
+        if previous_end is not None and stage_start < previous_end:
             raise PublicationValidationError("sleep stages overlap")
-        previous_end = stage.end_time_utc
+        previous_end = stage_end
 
 
 def select_current_sleep_sessions(
@@ -1475,9 +1485,10 @@ def select_current_sleep_session_index_range(
         raise PublicationValidationError("too many current sleep sessions in the selected range")
     grouped: dict[tuple[uuid.UUID, datetime, datetime], list[SleepSessionRevision]] = {}
     for row in rows:
-        grouped.setdefault((row.participant_id, row.start_time_utc, row.end_time_utc), []).append(
-            row
-        )
+        grouped.setdefault(
+            (row.participant_id, _utc_instant(row.start_time_utc), _utc_instant(row.end_time_utc)),
+            [],
+        ).append(row)
     result: list[CanonicalSleepIndex] = []
     for _, revisions in sorted(grouped.items()):
         chosen = min(revisions, key=_sleep_revision_sort_key)
@@ -1581,7 +1592,9 @@ def select_current_sleep_sessions_range(
     )
     grouped: dict[tuple[datetime, datetime], list[SleepSessionRevision]] = {}
     for row in rows:
-        grouped.setdefault((row.start_time_utc, row.end_time_utc), []).append(row)
+        grouped.setdefault(
+            (_utc_instant(row.start_time_utc), _utc_instant(row.end_time_utc)), []
+        ).append(row)
     selections: list[CanonicalSleepSelection] = []
     for key in sorted(grouped):
         revisions = grouped[key]
@@ -1663,17 +1676,24 @@ def sleep_minutes(session: SleepSessionRevision) -> Decimal | None:
         or not session.stages
     ):
         return None
-    stages = sorted(session.stages, key=lambda stage: (stage.position, stage.start_time_utc))
+    session_start = _utc_instant(session.start_time_utc)
+    session_end = _utc_instant(session.end_time_utc)
+    stages = sorted(
+        session.stages,
+        key=lambda stage: (stage.position, _utc_instant(stage.start_time_utc)),
+    )
     if (
-        stages[0].start_time_utc != session.start_time_utc
-        or stages[-1].end_time_utc != session.end_time_utc
+        _utc_instant(stages[0].start_time_utc) != session_start
+        or _utc_instant(stages[-1].end_time_utc) != session_end
     ):
         return None
-    expected_start = session.start_time_utc
+    expected_start = session_start
     for stage in stages:
-        if stage.start_time_utc != expected_start or stage.end_time_utc <= stage.start_time_utc:
+        stage_start = _utc_instant(stage.start_time_utc)
+        stage_end = _utc_instant(stage.end_time_utc)
+        if stage_start != expected_start or stage_end <= stage_start:
             return None
-        expected_start = stage.end_time_utc
+        expected_start = stage_end
     if session.sleep_type == SleepType.STAGES:
         asleep_types = {"light", "rem", "deep"}
         allowed_types = asleep_types | {"awake"}
@@ -1683,7 +1703,9 @@ def sleep_minutes(session: SleepSessionRevision) -> Decimal | None:
     if any(stage.stage_type not in allowed_types for stage in stages):
         return None
     microseconds = sum(
-        _duration_microseconds(stage.end_time_utc - stage.start_time_utc)
+        _duration_microseconds(
+            _utc_instant(stage.end_time_utc) - _utc_instant(stage.start_time_utc)
+        )
         for stage in stages
         if stage.stage_type in asleep_types
     )
