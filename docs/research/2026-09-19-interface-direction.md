@@ -71,3 +71,19 @@ Assert visible outcomes rather than component internals. Include calendar-date
 formatting and the distinction between a missing value and recorded zero. The
 browser walkthrough separately verifies rendering, real service integration,
 keyboard use, and narrow layouts.
+
+Use the authorized available-range endpoints to choose the initial dates; the
+fixed demonstration anchor is deliberately independent of today's date. The
+bulk date-coverage endpoint has a response-cell budget. Paginate participant
+rows to stay within that budget, and group wide ranges into explicitly labeled
+calendar-week buckets when helpful. A weekly cell must describe observed days
+and stored-detail days within its actual denominator; it must not imply that
+one observation establishes a complete week. Keep the user's selected date
+range intact across this presentation change. Aggregate coverage counts alone
+cannot establish which individual days are missing.
+
+Parse decimal measurement values according to the actual JSON schema before
+plotting or formatting them. Daily charts break at absent dates and null values;
+they must not connect unrelated points across gaps. Stored zero is a plotted
+value. Detail views retain UTC instants and the original offsets and explain
+any server aggregation using its returned observation count and metadata.
