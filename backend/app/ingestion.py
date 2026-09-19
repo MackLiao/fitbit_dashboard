@@ -534,53 +534,53 @@ def build_sample_archive(*, source: str = "fieldwork-sample", seed: str = "sampl
     records: dict[str, list[dict[str, Any]]] = {
         "steps.ndjson": [
             {
-                "start_time": "2026-03-08T09:00:00-07:00",
-                "end_time": "2026-03-08T09:30:00-07:00",
+                "start_time": "2026-03-09T09:00:00-07:00",
+                "end_time": "2026-03-09T09:30:00-07:00",
                 "start_utc_offset_seconds": -25_200,
                 "end_utc_offset_seconds": -25_200,
                 "count": step_count,
-                "source_key": "sample-steps-2026-03-08",
+                "source_key": "sample-steps-2026-03-09",
                 "source_revision": 1,
             }
         ],
         "heart-rate.ndjson": [
             {
-                "sample_time": "2026-03-08T09:05:00-07:00",
+                "sample_time": "2026-03-09T09:05:00-07:00",
                 "utc_offset_seconds": -25_200,
                 "beats_per_minute": 64 + digest[2] % 24,
-                "source_key": "sample-hr-2026-03-08-0905",
+                "source_key": "sample-hr-2026-03-09-0905",
                 "source_revision": 1,
             },
             {
-                "sample_time": "2026-03-08T09:20:00-07:00",
+                "sample_time": "2026-03-09T09:20:00-07:00",
                 "utc_offset_seconds": -25_200,
                 "beats_per_minute": 64 + digest[3] % 24,
-                "source_key": "sample-hr-2026-03-08-0920",
+                "source_key": "sample-hr-2026-03-09-0920",
                 "source_revision": 1,
             },
         ],
         "sleep.ndjson": [
             {
-                "start_time": "2026-03-07T23:00:00-08:00",
-                "end_time": "2026-03-08T07:00:00-07:00",
-                "start_utc_offset_seconds": -28_800,
+                "start_time": "2026-03-08T23:00:00-07:00",
+                "end_time": "2026-03-09T07:00:00-07:00",
+                "start_utc_offset_seconds": -25_200,
                 "end_utc_offset_seconds": -25_200,
                 "sleep_type": "stages",
                 "processed": True,
                 "stages_status": "available",
-                "source_key": "sample-sleep-2026-03-08",
+                "source_key": "sample-sleep-2026-03-09",
                 "source_revision": 1,
                 "stages": [
                     {
-                        "start_time": "2026-03-07T23:00:00-08:00",
-                        "end_time": "2026-03-08T02:00:00-08:00",
-                        "start_utc_offset_seconds": -28_800,
-                        "end_utc_offset_seconds": -28_800,
+                        "start_time": "2026-03-08T23:00:00-07:00",
+                        "end_time": "2026-03-09T02:00:00-07:00",
+                        "start_utc_offset_seconds": -25_200,
+                        "end_utc_offset_seconds": -25_200,
                         "stage_type": "light",
                     },
                     {
-                        "start_time": "2026-03-08T03:00:00-07:00",
-                        "end_time": "2026-03-08T07:00:00-07:00",
+                        "start_time": "2026-03-09T03:00:00-07:00",
+                        "end_time": "2026-03-09T07:00:00-07:00",
                         "start_utc_offset_seconds": -25_200,
                         "end_utc_offset_seconds": -25_200,
                         "stage_type": "deep",
@@ -610,4 +610,4 @@ def build_sample_archive(*, source: str = "fieldwork-sample", seed: str = "sampl
 def sample_archive_date() -> date:
     """Expose the stable sample date without callers parsing private fixture content."""
 
-    return date(2026, 3, 8)
+    return date(2026, 3, 9)

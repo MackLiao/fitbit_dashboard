@@ -365,6 +365,12 @@ disclosing source labels, keys, account IDs, or filesystem paths. The database
 stores the ZIP SHA-256 and byte size; the ZIP does not self-reference its own
 digest.
 
+New exports use calculation version `fieldwork-current-v2-utc-duration`.
+It records staged sleep elapsed duration from UTC-normalized instants, avoiding
+local wall-clock duration changes across daylight-saving transitions. Existing
+immutable artifacts retain the calculation version in the manifest with which
+they were generated; no stored export is rewritten.
+
 ## Fixed synthetic demonstration
 
 `fieldwork demo-bootstrap` is an explicit nonproduction operation. It requires

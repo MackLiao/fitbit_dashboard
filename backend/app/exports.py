@@ -63,6 +63,7 @@ MAX_DETAIL_SLEEP_SESSIONS = 20_000
 MAX_DETAIL_SLEEP_STAGES = 250_000
 SNAPSHOT_BATCH_SIZE = 1_000
 EXPORT_HEARTBEAT_ROW_INTERVAL = 1_000
+CALCULATION_VERSION = "fieldwork-current-v2-utc-duration"
 
 
 class ExportAuthorizationError(PermissionError):
@@ -1236,7 +1237,10 @@ def _manifest(
 ) -> dict:
     return {
         "schema_version": "fieldwork-export/v1",
-        "calculation_version": "fieldwork-current-v1",
+        "calculation_version": CALCULATION_VERSION,
+        "calculation_notes": {
+            "sleep_duration": "staged sleep elapsed durations are calculated from UTC-normalized instants",
+        },
         "export_id": str(job.id),
         "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         "study_code": study.code,

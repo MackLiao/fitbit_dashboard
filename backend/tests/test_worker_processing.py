@@ -10,7 +10,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 import app.worker as worker_module
-from app.ingestion import build_sample_archive
+from app.ingestion import build_sample_archive, sample_archive_date
 from app.jobs import claim_next_job, create_import_job, create_source_sync_job
 from app.models import (
     ConsentRecord,
@@ -73,7 +73,7 @@ def test_worker_imports_supported_archive_and_leaves_prior_current_data_after_in
     assert first_result.status == JobStatus.SUCCEEDED
     with app.state.session_factory() as session:
         current = select_current_dataset(
-            session, participant.id, PartitionMetric.STEPS, date(2026, 3, 8)
+            session, participant.id, PartitionMetric.STEPS, sample_archive_date()
         )
         first_job = session.get(type(first_claim.job), first_job_id)
         assert current is not None
@@ -91,7 +91,7 @@ def test_worker_imports_supported_archive_and_leaves_prior_current_data_after_in
     assert invalid_result.status == JobStatus.FAILED
     with app.state.session_factory() as session:
         current = select_current_dataset(
-            session, participant.id, PartitionMetric.STEPS, date(2026, 3, 8)
+            session, participant.id, PartitionMetric.STEPS, sample_archive_date()
         )
         invalid_job = session.get(type(invalid_claim.job), invalid_job_id)
         assert current is not None
@@ -119,7 +119,7 @@ def test_worker_rechecks_inactive_participant_before_fetch_and_cancels_claim(app
     with app.state.session_factory() as session:
         job = session.get(type(claim.job), job_id)
         current = select_current_dataset(
-            session, participant.id, PartitionMetric.STEPS, date(2026, 3, 8)
+            session, participant.id, PartitionMetric.STEPS, sample_archive_date()
         )
         assert job is not None and job.failure_code == "collection_not_authorized"
         assert current is None
@@ -180,7 +180,7 @@ def test_mock_source_sync_uses_the_same_publication_path_and_updates_safe_status
             select(RawContribution).where(RawContribution.source_connection_id == source_id)
         )
         current = select_current_dataset(
-            session, participant.id, PartitionMetric.STEPS, date(2026, 3, 8)
+            session, participant.id, PartitionMetric.STEPS, sample_archive_date()
         )
         assert source is not None and source.last_synced_at is not None
         assert job is not None and job.status == JobStatus.SUCCEEDED
@@ -243,7 +243,7 @@ def test_uploaded_manifest_identity_cannot_replace_an_independent_mock_connectio
 
     with app.state.session_factory() as session:
         old = select_current_dataset(
-            session, participant_id, PartitionMetric.STEPS, date(2026, 3, 8)
+            session, participant_id, PartitionMetric.STEPS, sample_archive_date()
         )
         newer_upload = select_current_dataset(
             session, participant_id, PartitionMetric.STEPS, date(2026, 3, 18)
@@ -293,7 +293,7 @@ def test_worker_rechecks_a_source_disconnection_between_fetch_and_publication(
     with app.state.session_factory() as session:
         job = session.get(IngestionJob, job_id)
         current = select_current_dataset(
-            session, participant.id, PartitionMetric.STEPS, date(2026, 3, 8)
+            session, participant.id, PartitionMetric.STEPS, sample_archive_date()
         )
         assert job is not None and job.failure_code == "collection_not_authorized"
         assert current is None

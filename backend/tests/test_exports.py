@@ -20,7 +20,7 @@ from app.exports import (
     fail_export_claim,
     process_claimed_export_job,
 )
-from app.ingestion import ARCHIVE_FORMAT, build_sample_archive
+from app.ingestion import ARCHIVE_FORMAT, build_sample_archive, sample_archive_date
 from app.jobs import claim_next_job, create_import_job
 from app.models import (
     ContributionKind,
@@ -235,8 +235,8 @@ def test_supported_synthetic_upload_retains_raw_lineage_and_synthetic_status(app
             db,
             researcher,
             participant.id,
-            start_date=date(2026, 3, 8),
-            end_date=date(2026, 3, 8),
+            start_date=sample_archive_date(),
+            end_date=sample_archive_date(),
             study_id=study.id,
         )
         assert [(row.synthetic, row.synthetic_status) for row in sleep_rows] == [
@@ -247,8 +247,8 @@ def test_supported_synthetic_upload_retains_raw_lineage_and_synthetic_status(app
             researcher,
             study.id,
             participant_ids=(participant.id,),
-            start_date=date(2026, 3, 8),
-            end_date=date(2026, 3, 8),
+            start_date=sample_archive_date(),
+            end_date=sample_archive_date(),
             measures=tuple(MetricName),
             resolution=ExportResolution.DETAIL,
         )
@@ -273,6 +273,10 @@ def test_supported_synthetic_upload_retains_raw_lineage_and_synthetic_status(app
             manifest = json.loads(archive.read("manifest.json"))
             inventory = list(csv.DictReader(StringIO(archive.read("input-inventory.csv").decode())))
         assert {row["synthetic_status"] for row in daily} == {"synthetic"}
+        assert manifest["calculation_version"] == "fieldwork-current-v2-utc-duration"
+        assert manifest["calculation_notes"]["sleep_duration"] == (
+            "staged sleep elapsed durations are calculated from UTC-normalized instants"
+        )
         assert manifest["provenance"]["synthetic_statuses"] == ["synthetic"]
         raw_lineage_rows = {
             row["input_kind"]: json.loads(row["source_lineage_json"])

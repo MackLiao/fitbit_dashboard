@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import func, select
 
 from app.demo import DEMO_HISTORY_START, seed_demo
+from app.jobs import claim_next_job
 from app.models import (
     CurrentDailySummary,
     CurrentDatasetPartition,
@@ -13,11 +14,17 @@ from app.models import (
     Enrollment,
     EnrollmentStatus,
     MetricName,
+    PartitionMetric,
     Participant,
     SleepStageRevision,
     Study,
     User,
 )
+from app.publication import select_current_dataset
+from app.storage import PrivateStorage
+from app.worker import process_claimed_job
+
+from .conftest import login
 
 
 def _demo_settings(app, storage_root):
@@ -138,3 +145,52 @@ def test_full_demo_seed_has_100_primary_participants_and_real_raw_windows(app, t
         assert db.scalar(select(func.count()).select_from(SleepStageRevision)) > 0
         assert db.scalar(select(func.count()).select_from(DemoSeedMarker)) == 100
         assert report.raw_observation_rows > 5 * 7 * (40 + 120)
+
+
+def test_fresh_seed_supports_the_advertised_sample_upload_and_mock_sync(demo_app, demo_client, tmp_path) -> None:
+    """The ordinary demo actions publish outside the seeded March 2–8 raw window."""
+
+    demo_app.state.settings.private_storage_root = tmp_path
+    seed_demo(_demo_settings(demo_app, tmp_path), participant_count=2, raw_participant_count=1)
+    headers = login(demo_client, "patient@example.test", password="fieldwork-demo-only")
+
+    sample = demo_client.get("/api/patient/contributions/sample")
+    assert sample.status_code == 200
+    uploaded = demo_client.post(
+        "/api/patient/contributions/upload",
+        headers=headers,
+        files={"file": ("fieldwork-sample.zip", sample.content, "application/zip")},
+    )
+    assert uploaded.status_code == 202, uploaded.text
+    with demo_app.state.session_factory() as db:
+        claim = claim_next_job(db, now=datetime.now(UTC))
+        assert claim is not None and str(claim.job_id) == uploaded.json()["id"]
+        db.commit()
+    uploaded_result = process_claimed_job(
+        demo_app.state.session_factory, PrivateStorage(tmp_path), claim, allow_mock=True
+    )
+    assert uploaded_result.status.value == "succeeded"
+
+    with demo_app.state.session_factory() as db:
+        patient = db.scalar(select(User).where(User.email == "patient@example.test"))
+        participant = db.scalar(select(Participant).where(Participant.user_id == patient.id)) if patient else None
+        assert participant is not None
+        assert select_current_dataset(db, participant.id, PartitionMetric.STEPS, date(2026, 3, 9)) is not None
+
+    details = demo_client.get(
+        "/api/patient/data/detail-dates",
+        params={"metric": "steps", "start_date": "2026-03-09", "end_date": "2026-03-09"},
+    )
+    assert details.status_code == 200, details.text
+    assert details.json()["local_dates"] == ["2026-03-09"]
+
+    connected = demo_client.post("/api/patient/sources/mock/connect", headers=headers)
+    assert connected.status_code == 202, connected.text
+    with demo_app.state.session_factory() as db:
+        claim = claim_next_job(db, now=datetime.now(UTC))
+        assert claim is not None and str(claim.job_id) == connected.json()["job"]["id"]
+        db.commit()
+    sync_result = process_claimed_job(
+        demo_app.state.session_factory, PrivateStorage(tmp_path), claim, allow_mock=True
+    )
+    assert sync_result.status.value == "succeeded"
