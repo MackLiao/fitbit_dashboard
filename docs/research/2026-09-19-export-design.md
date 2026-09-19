@@ -1,0 +1,15 @@
+# Query and export semantics
+
+Design notes for Stage 3; these do not assert implementation or verification.
+
+Use inclusive start/end local dates in the research UI and document that convention in API schemas. Internally an instant range can be half-open, but do not silently mix the two conventions. A step interval belongs to its observed local start date, an HR sample to its observed local sample date, and a sleep session to its observed local end date. Sleep stage exports include the selected session's original intervals even if they extend into the preceding day. UTC timestamps and original offsets remain available in source-resolution CSVs.
+
+Daily views must distinguish source summary, application-derived summary and independent synthetic demo summary. An arithmetic mean of observed HR samples is not resting heart rate. Cross-day comparisons should say whether they average daily means or weight by observation counts. Missing days are absent/null and never contribute invented zeros. Recorded zero steps count as observed data. Coverage means availability, not evidence of device wear or protocol adherence.
+
+Capture the selected immutable partition, daily-summary and sleep-session revisions for an export. Use a consistent database snapshot or state precisely when version selection occurs; then read only those immutable inputs. Later imports cannot change an existing export. Permission checks occur when requested, when generated, and when downloaded; completed files remain private. Source IDs in researcher-facing results must not reveal provider account identifiers. Never authorize a file merely because the requester knows its job ID.
+
+The ZIP contains predictable CSV names and `manifest.json`. The manifest records schema/calculation versions, export ID, generation time, study code, participant codes, requested dates, measures, resolution, time conventions, units, missing-value conventions, provenance/synthetic flags, exact input revisions, warnings about daily-only history, output row counts and file digests. Do not place user emails, raw credentials, raw provider account IDs or local absolute storage paths in the manifest. CSVs neutralize formula-leading text fields and use standard quoting/newline behavior.
+
+Daily exports can include clearly labeled synthetic daily-only history. Source-resolution exports contain only stored raw observations; do not generate fake raw data to match the daily history. Empty selections and missing detail receive meaningful results or validation messages rather than misleading all-zero files. If an export exceeds configured resource limits, fail with an actionable status and no downloadable partial archive.
+
+Keep generation in the worker and stream rows/files with bounded memory. API plotting endpoints have explicit point/range limits and use server aggregation, exposing the aggregation and coverage in metadata. User navigation should select available detail dates instead of leaving a valid dataset behind an unexplained blank chart.

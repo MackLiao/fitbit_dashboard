@@ -28,6 +28,10 @@ Local-day assignment follows observed offsets. Daily sleep is associated with th
 
 Keep raw external account/device identifiers private. Research responses and manifests may use internal UUIDs, participant codes, source type, digest and revision references, but should not leak Google account IDs embedded in resource names or raw source filenames. Preserve full raw provenance privately for later authorized debugging.
 
+## Daily-only demonstration history
+
+The next stage seeds three years of synthetic daily history for 100 participants, but only selected recent windows have raw detail. Allow a daily summary revision to exist with explicit `demo_summary` provenance and no underlying raw partition. Do not fabricate empty partition files to satisfy a foreign key, and do not invent a raw observation count. Expose daily-summary availability separately from intraday availability. A raw export includes only stored observations and its manifest explains omitted daily-only history; a daily export can include those clearly marked synthetic summaries. When an actual import publishes a date/measure, its derived summary and raw-detail availability supersede that date's demo-only summary together.
+
 ## Provider scope for the overnight build
 
 The mock source is a real persisted connection with scheduled and manual worker sync, emitting deterministic synthetic observations through the same normalization/publication path as uploads. Connect/disconnect/status never imply a live Google account.
