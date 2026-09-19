@@ -8,6 +8,11 @@ from typing import Literal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEMO_CONSENT_DOCUMENT_VERSION = "demo-nonproduction-v1"
+DEMO_CONSENT_NOTICE = (
+    "Synthetic demonstration only; not institutional consent or evidence of study approval."
+)
+
 
 class Settings(BaseSettings):
     """Runtime settings loaded only when an application or CLI is created."""

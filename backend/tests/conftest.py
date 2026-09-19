@@ -38,7 +38,9 @@ PASSWORD = "correct-horse-battery-staple"
 def _schema_url(base_url: str, schema: str) -> str:
     url = make_url(base_url)
     options = url.query.get("options", "")
-    return str(url.update_query_dict({"options": f"{options} -csearch_path={schema}".strip()}))
+    return url.update_query_dict(
+        {"options": f"{options} -csearch_path={schema}".strip()}
+    ).render_as_string(hide_password=False)
 
 
 @pytest.fixture()
@@ -89,8 +91,28 @@ def app(migrated_database_url: str):
 
 
 @pytest.fixture()
+def demo_app(migrated_database_url: str):
+    return create_app(
+        Settings(
+            database_url=migrated_database_url,
+            app_env="test",
+            allowed_origins=[ORIGIN],
+            public_web_origin=ORIGIN,
+            cookie_secure=False,
+            demo_mode=True,
+        )
+    )
+
+
+@pytest.fixture()
 def client(app) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture()
+def demo_client(demo_app) -> Iterator[TestClient]:
+    with TestClient(demo_app) as test_client:
         yield test_client
 
 
@@ -157,7 +179,7 @@ def create_participant(
             ConsentRecord(
                 enrollment_id=enrollment.id,
                 revision=1,
-                document_version="demo-v1",
+                document_version="demo-nonproduction-v1",
                 status=ConsentStatus.GRANTED,
             )
         )

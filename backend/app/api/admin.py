@@ -8,10 +8,9 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session as OrmSession
 
 from app.api.dependencies import AuthContext, require_admin_read, require_admin_write
-from app.db import get_db
+from app.db import DatabaseSession
 from app.models import AuditEvent, Invitation, Membership, MembershipRole, Study, User
 from app.schemas import (
     AdminUserResponse,
@@ -37,17 +36,15 @@ def _not_found(kind: str) -> HTTPException:
 
 
 @router.get("/studies", response_model=list[StudyResponse])
-def list_studies(
-    _: AuthContext = Depends(require_admin_read), db: OrmSession = Depends(get_db)
-) -> list[Study]:
+def list_studies(db: DatabaseSession, _: AuthContext = Depends(require_admin_read)) -> list[Study]:
     return list(db.scalars(select(Study).order_by(Study.code)))
 
 
 @router.post("/studies", response_model=StudyResponse, status_code=status.HTTP_201_CREATED)
 def create_study(
     payload: StudyCreateRequest,
+    db: DatabaseSession,
     auth: AuthContext = Depends(require_admin_write),
-    db: OrmSession = Depends(get_db),
 ) -> Study:
     if db.scalar(select(Study.id).where(Study.code == payload.code)) is not None:
         raise HTTPException(
@@ -72,8 +69,8 @@ def create_study(
 def update_study(
     study_id: uuid.UUID,
     payload: StudyUpdateRequest,
+    db: DatabaseSession,
     auth: AuthContext = Depends(require_admin_write),
-    db: OrmSession = Depends(get_db),
 ) -> Study:
     study = db.get(Study, study_id)
     if study is None:
@@ -99,9 +96,7 @@ def update_study(
 
 
 @router.get("/users", response_model=list[AdminUserResponse])
-def list_users(
-    _: AuthContext = Depends(require_admin_read), db: OrmSession = Depends(get_db)
-) -> list[User]:
+def list_users(db: DatabaseSession, _: AuthContext = Depends(require_admin_read)) -> list[User]:
     return list(db.scalars(select(User).order_by(User.email)))
 
 
@@ -109,8 +104,8 @@ def list_users(
 def update_user(
     user_id: uuid.UUID,
     payload: AdminUserUpdateRequest,
+    db: DatabaseSession,
     auth: AuthContext = Depends(require_admin_write),
-    db: OrmSession = Depends(get_db),
 ) -> User:
     user = db.get(User, user_id)
     if user is None:
@@ -129,7 +124,7 @@ def update_user(
 
 @router.get("/invitations", response_model=list[InvitationResponse])
 def list_invitations(
-    _: AuthContext = Depends(require_admin_read), db: OrmSession = Depends(get_db)
+    db: DatabaseSession, _: AuthContext = Depends(require_admin_read)
 ) -> list[Invitation]:
     return list(db.scalars(select(Invitation).order_by(Invitation.created_at.desc())))
 
@@ -140,8 +135,8 @@ def list_invitations(
 def create_invitation(
     payload: InvitationCreateRequest,
     request: Request,
+    db: DatabaseSession,
     auth: AuthContext = Depends(require_admin_write),
-    db: OrmSession = Depends(get_db),
 ) -> CreatedInvitationResponse:
     if payload.study_id is not None:
         study = db.get(Study, payload.study_id)
@@ -180,15 +175,50 @@ def create_invitation(
         study_id=invitation.study_id,
         expires_at=invitation.expires_at,
         accepted_at=invitation.accepted_at,
+        revoked_at=invitation.revoked_at,
         created_at=invitation.created_at,
         token=token,
         acceptance_url=acceptance_url,
     )
 
 
+@router.post("/invitations/{invitation_id}/revoke", response_model=InvitationResponse)
+def revoke_invitation(
+    invitation_id: uuid.UUID,
+    db: DatabaseSession,
+    auth: AuthContext = Depends(require_admin_write),
+) -> Invitation:
+    """Atomically revoke a pending invitation without changing accepted access."""
+
+    with db.begin_nested():
+        invitation = db.scalar(
+            select(Invitation).where(Invitation.id == invitation_id).with_for_update()
+        )
+        if invitation is None:
+            raise _not_found("Invitation")
+        if invitation.accepted_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An accepted invitation cannot be revoked.",
+            )
+        if invitation.revoked_at is None:
+            invitation.revoked_at = datetime.now(UTC)
+            record_audit(
+                db,
+                event_type="invitation.revoked",
+                target_type="invitation",
+                target_id=invitation.id,
+                actor_user_id=auth.user.id,
+                study_id=invitation.study_id,
+                details={"role": invitation.role.value},
+            )
+            db.flush()
+    return invitation
+
+
 @router.get("/memberships", response_model=list[MembershipResponse])
 def list_memberships(
-    _: AuthContext = Depends(require_admin_read), db: OrmSession = Depends(get_db)
+    db: DatabaseSession, _: AuthContext = Depends(require_admin_read)
 ) -> list[Membership]:
     return list(db.scalars(select(Membership).order_by(Membership.created_at)))
 
@@ -196,8 +226,8 @@ def list_memberships(
 @router.post("/memberships", response_model=MembershipResponse, status_code=status.HTTP_201_CREATED)
 def create_membership(
     payload: MembershipCreateRequest,
+    db: DatabaseSession,
     auth: AuthContext = Depends(require_admin_write),
-    db: OrmSession = Depends(get_db),
 ) -> Membership:
     if db.get(User, payload.user_id) is None:
         raise _not_found("User")
@@ -238,8 +268,8 @@ def create_membership(
 def update_membership(
     membership_id: uuid.UUID,
     payload: MembershipUpdateRequest,
+    db: DatabaseSession,
     auth: AuthContext = Depends(require_admin_write),
-    db: OrmSession = Depends(get_db),
 ) -> Membership:
     membership = db.get(Membership, membership_id)
     if membership is None:
@@ -277,9 +307,9 @@ def update_membership(
 
 @router.get("/audits", response_model=list[AuditEventResponse])
 def list_audits(
+    db: DatabaseSession,
     limit: int = 100,
     _: AuthContext = Depends(require_admin_read),
-    db: OrmSession = Depends(get_db),
 ) -> list[AuditEvent]:
     bounded_limit = max(1, min(limit, 250))
     return list(

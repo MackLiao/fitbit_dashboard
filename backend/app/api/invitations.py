@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session as OrmSession
 
 from app.api.auth import _set_session_cookie
 from app.api.dependencies import AuthContext, optional_auth
-from app.db import get_db
+from app.db import DatabaseSession
 from app.models import (
     Enrollment,
     EnrollmentStatus,
@@ -92,8 +92,8 @@ def accept_invitation(
     payload: InvitationAcceptRequest,
     request: Request,
     response: Response,
+    db: DatabaseSession,
     authenticated: AuthContext | None = Depends(optional_auth),
-    db: OrmSession = Depends(get_db),
 ) -> InvitationAcceptanceResponse:
     """Consume an invite once without ever storing or auditing its plaintext token."""
 
@@ -119,6 +119,10 @@ def accept_invitation(
         if invitation.accepted_at is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="Invitation was already accepted."
+            )
+        if invitation.revoked_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE, detail="Invitation has been revoked."
             )
         if invitation.expires_at <= datetime.now(UTC):
             raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invitation has expired.")

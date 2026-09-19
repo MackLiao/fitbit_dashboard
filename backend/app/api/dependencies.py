@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session as OrmSession
 
 from app.access import user_is_admin
-from app.db import get_db
-from app.models import Membership, Session, Study, User
+from app.db import DatabaseSession
+from app.models import Membership, MembershipRole, Participant, Session, Study, User
 from app.schemas import RoleAssignment
 from app.security import lookup_active_session, validate_csrf
 
@@ -28,7 +29,7 @@ def _unauthorized() -> HTTPException:
     )
 
 
-def current_auth(request: Request, db: OrmSession = Depends(get_db)) -> AuthContext:
+def current_auth(request: Request, db: DatabaseSession) -> AuthContext:
     token = request.cookies.get(request.app.state.settings.session_cookie_name)
     if not token:
         raise _unauthorized()
@@ -38,7 +39,7 @@ def current_auth(request: Request, db: OrmSession = Depends(get_db)) -> AuthCont
     return AuthContext(user=session.user, session=session, session_token=token)
 
 
-def optional_auth(request: Request, db: OrmSession = Depends(get_db)) -> AuthContext | None:
+def optional_auth(request: Request, db: DatabaseSession) -> AuthContext | None:
     token = request.cookies.get(request.app.state.settings.session_cookie_name)
     if not token:
         return None
@@ -57,7 +58,7 @@ def csrf_auth(request: Request, auth: AuthContext = Depends(current_auth)) -> Au
 
 
 def require_admin_read(
-    auth: AuthContext = Depends(current_auth), db: OrmSession = Depends(get_db)
+    db: DatabaseSession, auth: AuthContext = Depends(current_auth)
 ) -> AuthContext:
     if not user_is_admin(db, auth.user.id):
         raise HTTPException(
@@ -66,9 +67,7 @@ def require_admin_read(
     return auth
 
 
-def require_admin_write(
-    auth: AuthContext = Depends(csrf_auth), db: OrmSession = Depends(get_db)
-) -> AuthContext:
+def require_admin_write(db: DatabaseSession, auth: AuthContext = Depends(csrf_auth)) -> AuthContext:
     if not user_is_admin(db, auth.user.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Administrator access is required."
@@ -76,14 +75,30 @@ def require_admin_write(
     return auth
 
 
-def active_role_assignments(db: OrmSession, user_id) -> list[RoleAssignment]:
+def active_role_assignments(db: OrmSession, user_id: uuid.UUID) -> list[RoleAssignment]:
     rows = db.execute(
         select(Membership, Study.code)
         .outerjoin(Study, Study.id == Membership.study_id)
-        .where(Membership.user_id == user_id, Membership.is_active.is_(True))
+        .where(
+            Membership.user_id == user_id,
+            Membership.is_active.is_(True),
+            or_(
+                Membership.role == MembershipRole.ADMIN,
+                Study.is_active.is_(True),
+            ),
+        )
         .order_by(Membership.role, Study.code)
     )
-    return [
+    assignments = [
         RoleAssignment(role=membership.role, study_id=membership.study_id, study_code=study_code)
         for membership, study_code in rows
     ]
+    if participant_id_for_user(db, user_id) is not None:
+        assignments.append(RoleAssignment(role=MembershipRole.PATIENT, study_id=None))
+    return assignments
+
+
+def participant_id_for_user(db: OrmSession, user_id: uuid.UUID) -> uuid.UUID | None:
+    """Return patient capability independent of enrollment status or study activity."""
+
+    return db.scalar(select(Participant.id).where(Participant.user_id == user_id))

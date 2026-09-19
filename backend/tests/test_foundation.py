@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import event, select, text
+from sqlalchemy.engine import make_url
 
 from app.access import AccessDenied, authorize_participant_data_read
-from app.db import assert_safe_test_database_url
+from app.db import DatabaseSession, assert_safe_test_database_url
 from app.models import (
     AuditEvent,
     ConsentRecord,
+    ConsentStatus,
     Enrollment,
     EnrollmentStatus,
     Invitation,
@@ -25,6 +28,7 @@ from app.security import verify_password
 from .conftest import (
     ORIGIN,
     PASSWORD,
+    _schema_url,
     create_invitation,
     create_participant,
     create_study,
@@ -40,10 +44,90 @@ def test_test_database_guard_rejects_an_ordinary_database_url() -> None:
         assert_safe_test_database_url("postgresql+psycopg://localhost/fieldwork")
 
 
+def test_schema_url_preserves_test_database_credentials() -> None:
+    serialized = _schema_url(
+        "postgresql+psycopg://fieldwork:placeholder-password@localhost/fitbit_test_fieldwork",
+        "private_schema",
+    )
+    parsed = make_url(serialized)
+    assert parsed.password == "placeholder-password"
+    assert parsed.query["options"] == "-csearch_path=private_schema"
+
+
 def test_health_is_available_without_authentication(client) -> None:
     response = client.get("/api/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "service": "fieldwork-api"}
+
+
+def test_function_scoped_database_session_commits_before_asgi_response(app) -> None:
+    events: list[str] = []
+
+    @app.post("/_test/commit-order")
+    def commit_order(db: DatabaseSession) -> dict[str, bool]:
+        db.execute(text("SELECT 1"))
+        return {"ok": True}
+
+    def record_commit(*_) -> None:
+        events.append("transaction_commit")
+
+    event.listen(app.state.engine, "commit", record_commit)
+    request_sent = False
+
+    async def receive() -> dict:
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        events.append(message["type"])
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/_test/commit-order",
+        "raw_path": b"/_test/commit-order",
+        "query_string": b"",
+        "headers": [(b"origin", ORIGIN.encode())],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+    }
+    try:
+        asyncio.run(app(scope, receive, send))
+    finally:
+        event.remove(app.state.engine, "commit", record_commit)
+
+    assert "transaction_commit" in events, events
+    assert events.index("transaction_commit") < events.index("http.response.start")
+
+
+def test_authenticated_route_reuses_one_function_scoped_database_session(app, client) -> None:
+    with app.state.session_factory() as session:
+        create_user(session, "one-session@example.test")
+        session.commit()
+    login(client, "one-session@example.test")
+
+    original_factory = app.state.session_factory
+    session_creations = 0
+
+    def tracked_factory():
+        nonlocal session_creations
+        session_creations += 1
+        return original_factory()
+
+    app.state.session_factory = tracked_factory
+    try:
+        response = client.get("/api/auth/me")
+    finally:
+        app.state.session_factory = original_factory
+
+    assert response.status_code == 200
+    assert session_creations == 1
 
 
 def test_production_settings_reject_insecure_or_demo_configuration() -> None:
@@ -166,6 +250,49 @@ def test_login_logout_expiry_and_inactive_users_are_denied(app, client) -> None:
         session.get(type(user), user_id).is_active = False
         session.commit()
     assert client.get("/api/auth/me").status_code == 401
+
+
+def test_login_and_me_advertise_patient_capability_and_only_active_study_roles(app, client) -> None:
+    with app.state.session_factory() as session:
+        active_study = create_study(session, "ACTIVE")
+        inactive_study = create_study(session, "INACTIVE", active=False)
+        user = create_user(session, "patient-and-staff@example.test")
+        _, enrollment = create_participant(session, user, active_study, code="P-WITHDRAWN")
+        enrollment.status = EnrollmentStatus.WITHDRAWN
+        enrollment.sharing_enabled = False
+        enrollment.withdrawn_at = datetime.now(UTC)
+        participant_id = enrollment.participant_id
+        grant_admin(session, user)
+        grant_researcher(session, user, active_study)
+        grant_researcher(session, user, inactive_study)
+        session.commit()
+
+    login_response = client.post(
+        "/api/auth/login",
+        headers={"Origin": ORIGIN},
+        json={"email": "patient-and-staff@example.test", "password": PASSWORD},
+    )
+    assert login_response.status_code == 200, login_response.text
+    assert login_response.json()["participant_id"] == str(participant_id)
+    assert {
+        (assignment["role"], assignment["study_id"])
+        for assignment in login_response.json()["roles"]
+    } == {
+        ("admin", None),
+        ("patient", None),
+        ("researcher", str(active_study.id)),
+    }
+
+    current = client.get("/api/auth/me")
+    assert current.status_code == 200
+    assert current.json()["participant_id"] == str(participant_id)
+    assert {
+        (assignment["role"], assignment["study_id"]) for assignment in current.json()["roles"]
+    } == {
+        ("admin", None),
+        ("patient", None),
+        ("researcher", str(active_study.id)),
+    }
 
 
 def test_existing_account_invites_require_proof_and_preserve_password_without_new_session(
@@ -320,6 +447,76 @@ def test_admin_invitation_returns_plaintext_once_and_listing_excludes_it(app, cl
         assert all(token not in str(details) for details in audit_details)
 
 
+def test_admin_can_revoke_pending_invitation_without_revoking_accepted_access(app, client) -> None:
+    with app.state.session_factory() as session:
+        admin = create_user(session, "revoke-admin@example.test")
+        study = create_study(session, "REVOKE")
+        grant_admin(session, admin)
+        session.commit()
+
+    admin_headers = login(client, "revoke-admin@example.test")
+    pending = client.post(
+        "/api/admin/invitations",
+        headers=admin_headers,
+        json={"email": "revoked@example.test", "role": "patient", "study_id": str(study.id)},
+    )
+    assert pending.status_code == 201, pending.text
+    pending_id = pending.json()["id"]
+    pending_token = pending.json()["token"]
+
+    revoked = client.post(f"/api/admin/invitations/{pending_id}/revoke", headers=admin_headers)
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["revoked_at"] is not None
+
+    listed = client.get("/api/admin/invitations")
+    assert listed.status_code == 200
+    listed_pending = next(item for item in listed.json() if item["id"] == pending_id)
+    assert datetime.fromisoformat(listed_pending["revoked_at"]) == datetime.fromisoformat(
+        revoked.json()["revoked_at"]
+    )
+    assert "token" not in listed_pending
+
+    rejected_acceptance = client.post(
+        "/api/invitations/accept",
+        headers={"Origin": ORIGIN},
+        json={"token": pending_token, "password": PASSWORD},
+    )
+    assert rejected_acceptance.status_code == 410
+
+    accepted = client.post(
+        "/api/admin/invitations",
+        headers=admin_headers,
+        json={"email": "accepted@example.test", "role": "patient", "study_id": str(study.id)},
+    )
+    assert accepted.status_code == 201, accepted.text
+    accepted_id = accepted.json()["id"]
+    accepted_token = accepted.json()["token"]
+    client.cookies.clear()
+    accepted_response = client.post(
+        "/api/invitations/accept",
+        headers={"Origin": ORIGIN},
+        json={"token": accepted_token, "password": PASSWORD},
+    )
+    assert accepted_response.status_code == 201, accepted_response.text
+
+    admin_headers = login(client, "revoke-admin@example.test")
+    accepted_conflict = client.post(
+        f"/api/admin/invitations/{accepted_id}/revoke", headers=admin_headers
+    )
+    assert accepted_conflict.status_code == 409
+
+    with app.state.session_factory() as session:
+        invitation = session.get(Invitation, pending_id)
+        assert invitation is not None
+        assert invitation.accepted_at is None
+        assert invitation.revoked_at is not None
+        event_types = set(session.scalars(select(AuditEvent.event_type)))
+        assert "invitation.revoked" in event_types
+        audit_details = list(session.scalars(select(AuditEvent.details)))
+        assert all(pending_token not in str(details) for details in audit_details)
+        assert all(accepted_token not in str(details) for details in audit_details)
+
+
 def test_access_requires_patient_ownership_or_active_consented_study_scope(app) -> None:
     with app.state.session_factory() as session:
         study_one = create_study(session, "ONE")
@@ -347,7 +544,7 @@ def test_access_requires_patient_ownership_or_active_consented_study_scope(app) 
             ConsentRecord(
                 enrollment_id=second_enrollment.id,
                 revision=1,
-                document_version="demo-v1",
+                document_version="demo-nonproduction-v1",
                 status="granted",
             )
         )
@@ -399,7 +596,9 @@ def test_access_requires_patient_ownership_or_active_consented_study_scope(app) 
         owner_enrollment.status = EnrollmentStatus.WITHDRAWN
         owner_enrollment.sharing_enabled = False
         owner_enrollment.withdrawn_at = datetime.now(UTC)
-        session.add(ConsentRecord.withdrawal_for(owner_enrollment, document_version="demo-v1"))
+        session.add(
+            ConsentRecord.withdrawal_for(owner_enrollment, document_version="demo-nonproduction-v1")
+        )
         session.commit()
 
         assert (
@@ -410,8 +609,54 @@ def test_access_requires_patient_ownership_or_active_consented_study_scope(app) 
             authorize_participant_data_read(session, researcher_one, owner_participant.id)
 
 
-def test_patient_consent_sharing_and_withdrawal_stop_research_sharing(app, client) -> None:
+@pytest.mark.parametrize(
+    "failed_predicate",
+    [
+        "inactive_researcher_membership",
+        "ineligible_enrollment",
+        "missing_consent",
+        "latest_withdrawn_consent",
+        "sharing_disabled",
+    ],
+)
+def test_research_data_read_requires_every_independent_consent_predicate(
+    app, failed_predicate: str
+) -> None:
     with app.state.session_factory() as session:
+        study = create_study(session, "PREDICATE")
+        owner = create_user(session, f"owner-{failed_predicate}@example.test")
+        researcher = create_user(session, f"researcher-{failed_predicate}@example.test")
+        participant, enrollment = create_participant(
+            session,
+            owner,
+            study,
+            code=f"P-{failed_predicate.upper()}",
+            eligible=failed_predicate != "ineligible_enrollment",
+            sharing=failed_predicate != "sharing_disabled",
+            consented=failed_predicate != "missing_consent",
+        )
+        membership = grant_researcher(session, researcher, study)
+        if failed_predicate == "inactive_researcher_membership":
+            membership.is_active = False
+        if failed_predicate == "latest_withdrawn_consent":
+            session.add(
+                ConsentRecord(
+                    enrollment_id=enrollment.id,
+                    revision=2,
+                    document_version="demo-nonproduction-v1",
+                    status=ConsentStatus.WITHDRAWN,
+                )
+            )
+        session.commit()
+
+        with pytest.raises(AccessDenied):
+            authorize_participant_data_read(session, researcher, participant.id, study_id=study.id)
+
+
+def test_patient_consent_sharing_and_withdrawal_stop_research_sharing(
+    demo_app, demo_client
+) -> None:
+    with demo_app.state.session_factory() as session:
         study = create_study(session, "CONSENT")
         patient = create_user(session, "patient@example.test")
         participant, enrollment = create_participant(
@@ -429,25 +674,25 @@ def test_patient_consent_sharing_and_withdrawal_stop_research_sharing(app, clien
         participant_id = participant.id
         session.commit()
 
-    headers = login(client, "patient@example.test")
-    participation = client.get("/api/patient/participation")
+    headers = login(demo_client, "patient@example.test")
+    participation = demo_client.get("/api/patient/participation")
     assert participation.status_code == 200
     assert participation.json()[0]["status"] == "pending_consent"
 
-    consent = client.post(
+    consent = demo_client.post(
         f"/api/patient/enrollments/{enrollment_id}/consent",
         headers=headers,
-        json={"document_version": "demo-v1"},
+        json={"document_version": "demo-nonproduction-v1"},
     )
     assert consent.status_code == 200, consent.text
-    enabled = client.post(
+    enabled = demo_client.post(
         f"/api/patient/enrollments/{enrollment_id}/sharing",
         headers=headers,
         json={"enabled": True},
     )
     assert enabled.status_code == 200, enabled.text
 
-    with app.state.session_factory() as session:
+    with demo_app.state.session_factory() as session:
         researcher = session.scalar(
             select(Membership).where(Membership.role == MembershipRole.RESEARCHER)
         ).user
@@ -456,11 +701,13 @@ def test_patient_consent_sharing_and_withdrawal_stop_research_sharing(app, clien
             is not None
         )
 
-    withdrawn = client.post(f"/api/patient/enrollments/{enrollment_id}/withdraw", headers=headers)
+    withdrawn = demo_client.post(
+        f"/api/patient/enrollments/{enrollment_id}/withdraw", headers=headers
+    )
     assert withdrawn.status_code == 200, withdrawn.text
     assert withdrawn.json()["sharing_enabled"] is False
 
-    with app.state.session_factory() as session:
+    with demo_app.state.session_factory() as session:
         enrollment = session.get(Enrollment, enrollment_id)
         assert enrollment is not None
         assert enrollment.status == EnrollmentStatus.WITHDRAWN
@@ -478,6 +725,69 @@ def test_patient_consent_sharing_and_withdrawal_stop_research_sharing(app, clien
         ).user
         with pytest.raises(AccessDenied):
             authorize_participant_data_read(session, researcher, participant_id)
+
+
+def test_consent_grant_is_demo_only_and_uses_a_fixed_nonproduction_version(
+    app, client, demo_app, demo_client
+) -> None:
+    with app.state.session_factory() as session:
+        study = create_study(session, "DEMO-CONSENT")
+        patient = create_user(session, "demo-consent@example.test")
+        _, enrollment = create_participant(
+            session,
+            patient,
+            study,
+            code="P-DEMO-CONSENT",
+            status=EnrollmentStatus.PENDING_CONSENT,
+            sharing=False,
+            consented=False,
+        )
+        enrollment_id = enrollment.id
+        session.commit()
+
+    non_demo_headers = login(client, "demo-consent@example.test")
+    non_demo_participation = client.get("/api/patient/participation")
+    assert non_demo_participation.status_code == 200
+    assert non_demo_participation.json()[0]["demo_consent_available"] is False
+    assert non_demo_participation.json()[0]["consent_notice"] == (
+        "Synthetic demonstration only; not institutional consent or evidence of study approval."
+    )
+    non_demo_grant = client.post(
+        f"/api/patient/enrollments/{enrollment_id}/consent",
+        headers=non_demo_headers,
+        json={"document_version": "demo-nonproduction-v1"},
+    )
+    assert non_demo_grant.status_code == 403
+
+    demo_headers = login(demo_client, "demo-consent@example.test")
+    demo_participation = demo_client.get("/api/patient/participation")
+    assert demo_participation.status_code == 200
+    assert demo_participation.json()[0]["demo_consent_available"] is True
+    assert demo_participation.json()[0]["consent_notice"] == (
+        "Synthetic demonstration only; not institutional consent or evidence of study approval."
+    )
+    unsupported_version = demo_client.post(
+        f"/api/patient/enrollments/{enrollment_id}/consent",
+        headers=demo_headers,
+        json={"document_version": "institutional-approved-v1"},
+    )
+    assert unsupported_version.status_code == 422
+    granted = demo_client.post(
+        f"/api/patient/enrollments/{enrollment_id}/consent",
+        headers=demo_headers,
+        json={"document_version": "demo-nonproduction-v1"},
+    )
+    assert granted.status_code == 200, granted.text
+    assert granted.json()["consent_document_version"] == "demo-nonproduction-v1"
+
+    with app.state.session_factory() as session:
+        record = session.scalar(
+            select(ConsentRecord)
+            .where(ConsentRecord.enrollment_id == enrollment_id)
+            .order_by(ConsentRecord.revision.desc())
+        )
+        assert record is not None
+        assert record.document_version == "demo-nonproduction-v1"
 
 
 def test_admin_membership_management_cannot_be_used_by_researchers_to_expand_scope(

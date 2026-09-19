@@ -6,8 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
-from app.api.dependencies import AuthContext, active_role_assignments, csrf_auth, current_auth
-from app.db import get_db
+from app.api.dependencies import (
+    AuthContext,
+    active_role_assignments,
+    csrf_auth,
+    current_auth,
+    participant_id_for_user,
+)
+from app.db import DatabaseSession
 from app.models import User
 from app.schemas import CurrentUserResponse, LoginRequest, LoginResponse
 from app.security import (
@@ -29,6 +35,7 @@ def _current_user_response(
         id=auth.user.id,
         email=auth.user.email,
         roles=active_role_assignments(db, auth.user.id),
+        participant_id=participant_id_for_user(db, auth.user.id),
         csrf_token=csrf_token,
     )
 
@@ -50,7 +57,7 @@ def login(
     payload: LoginRequest,
     request: Request,
     response: Response,
-    db: OrmSession = Depends(get_db),
+    db: DatabaseSession,
 ) -> LoginResponse:
     user = db.scalar(select(User).where(User.email == normalize_email(str(payload.email))))
     if user is None or not verify_password(user.password_hash, payload.password):
@@ -70,6 +77,7 @@ def login(
         id=user.id,
         email=user.email,
         roles=active_role_assignments(db, user.id),
+        participant_id=participant_id_for_user(db, user.id),
         csrf_token=issued.csrf_token,
     )
     _set_session_cookie(response, issued.token, settings=request.app.state.settings)
@@ -80,8 +88,8 @@ def login(
 def logout(
     request: Request,
     response: Response,
+    db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
-    db: OrmSession = Depends(get_db),
 ) -> Response:
     invalidate_session(auth.session)
     record_audit(
@@ -97,9 +105,7 @@ def logout(
 
 
 @router.get("/me", response_model=CurrentUserResponse)
-def me(
-    auth: AuthContext = Depends(current_auth), db: OrmSession = Depends(get_db)
-) -> CurrentUserResponse:
+def me(db: DatabaseSession, auth: AuthContext = Depends(current_auth)) -> CurrentUserResponse:
     """Return current identity and its stable per-session CSRF token."""
 
     csrf_token = derive_csrf_token(auth.session_token)

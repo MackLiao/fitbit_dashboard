@@ -5,14 +5,15 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import joinedload
 
 from app.access import get_owned_enrollment, latest_consent
 from app.api.dependencies import AuthContext, csrf_auth, current_auth
-from app.db import get_db
+from app.config import DEMO_CONSENT_DOCUMENT_VERSION, DEMO_CONSENT_NOTICE, Settings
+from app.db import DatabaseSession
 from app.models import ConsentRecord, ConsentStatus, Enrollment, EnrollmentStatus, Participant
 from app.schemas import ConsentGrantRequest, PatientParticipationResponse, SharingUpdateRequest
 from app.security import record_audit
@@ -20,7 +21,18 @@ from app.security import record_audit
 router = APIRouter(prefix="/api/patient", tags=["patient participation"])
 
 
-def _participation_response(db: OrmSession, enrollment: Enrollment) -> PatientParticipationResponse:
+def _demo_consent_available(settings: Settings, enrollment: Enrollment) -> bool:
+    return bool(
+        settings.demo_mode
+        and settings.app_env != "production"
+        and enrollment.status != EnrollmentStatus.WITHDRAWN
+        and enrollment.is_eligible
+    )
+
+
+def _participation_response(
+    db: OrmSession, enrollment: Enrollment, settings: Settings
+) -> PatientParticipationResponse:
     consent = latest_consent(db, enrollment.id)
     return PatientParticipationResponse(
         enrollment_id=enrollment.id,
@@ -32,12 +44,16 @@ def _participation_response(db: OrmSession, enrollment: Enrollment) -> PatientPa
         sharing_enabled=enrollment.sharing_enabled,
         consent_status=consent.status if consent else None,
         consent_document_version=consent.document_version if consent else None,
+        demo_consent_available=_demo_consent_available(settings, enrollment),
+        consent_notice=DEMO_CONSENT_NOTICE,
     )
 
 
 @router.get("/participation", response_model=list[PatientParticipationResponse])
 def list_participation(
-    auth: AuthContext = Depends(current_auth), db: OrmSession = Depends(get_db)
+    request: Request,
+    db: DatabaseSession,
+    auth: AuthContext = Depends(current_auth),
 ) -> list[PatientParticipationResponse]:
     enrollments = list(
         db.scalars(
@@ -48,16 +64,26 @@ def list_participation(
             .order_by(Enrollment.enrolled_at.desc())
         )
     )
-    return [_participation_response(db, enrollment) for enrollment in enrollments]
+    return [
+        _participation_response(db, enrollment, request.app.state.settings)
+        for enrollment in enrollments
+    ]
 
 
 @router.post("/enrollments/{enrollment_id}/consent", response_model=PatientParticipationResponse)
 def grant_consent(
     enrollment_id: uuid.UUID,
     payload: ConsentGrantRequest,
+    request: Request,
+    db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
-    db: OrmSession = Depends(get_db),
 ) -> PatientParticipationResponse:
+    settings = request.app.state.settings
+    if settings.app_env == "production" or not settings.demo_mode:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demonstration consent is available only in explicit non-production demo mode.",
+        )
     enrollment = get_owned_enrollment(db, auth.user, enrollment_id)
     if enrollment.status == EnrollmentStatus.WITHDRAWN:
         raise HTTPException(
@@ -73,7 +99,7 @@ def grant_consent(
     consent = ConsentRecord(
         enrollment_id=enrollment.id,
         revision=(latest.revision if latest else 0) + 1,
-        document_version=payload.document_version,
+        document_version=DEMO_CONSENT_DOCUMENT_VERSION,
         status=ConsentStatus.GRANTED,
         recorded_by_user_id=auth.user.id,
     )
@@ -85,18 +111,19 @@ def grant_consent(
         target_id=enrollment.id,
         actor_user_id=auth.user.id,
         study_id=enrollment.study_id,
-        details={"document_version": payload.document_version},
+        details={"document_version": DEMO_CONSENT_DOCUMENT_VERSION},
     )
     db.flush()
-    return _participation_response(db, enrollment)
+    return _participation_response(db, enrollment, settings)
 
 
 @router.post("/enrollments/{enrollment_id}/sharing", response_model=PatientParticipationResponse)
 def update_sharing(
     enrollment_id: uuid.UUID,
     payload: SharingUpdateRequest,
+    request: Request,
+    db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
-    db: OrmSession = Depends(get_db),
 ) -> PatientParticipationResponse:
     enrollment = get_owned_enrollment(db, auth.user, enrollment_id)
     latest = latest_consent(db, enrollment.id)
@@ -123,14 +150,15 @@ def update_sharing(
         details={"sharing_enabled": enrollment.sharing_enabled},
     )
     db.flush()
-    return _participation_response(db, enrollment)
+    return _participation_response(db, enrollment, request.app.state.settings)
 
 
 @router.post("/enrollments/{enrollment_id}/withdraw", response_model=PatientParticipationResponse)
 def withdraw_participation(
     enrollment_id: uuid.UUID,
+    request: Request,
+    db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
-    db: OrmSession = Depends(get_db),
 ) -> PatientParticipationResponse:
     enrollment = get_owned_enrollment(db, auth.user, enrollment_id)
     if enrollment.status != EnrollmentStatus.WITHDRAWN:
@@ -157,4 +185,4 @@ def withdraw_participation(
             details={"sharing_enabled": False},
         )
     db.flush()
-    return _participation_response(db, enrollment)
+    return _participation_response(db, enrollment, request.app.state.settings)

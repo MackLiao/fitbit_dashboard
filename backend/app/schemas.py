@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from email_validator import EmailNotValidError, validate_email
 from pydantic import (
@@ -17,6 +17,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.config import DEMO_CONSENT_DOCUMENT_VERSION
 from app.models import ConsentStatus, EnrollmentStatus, MembershipRole
 
 
@@ -60,6 +61,7 @@ class CurrentUserResponse(APIModel):
     id: uuid.UUID
     email: EmailAddress
     roles: list[RoleAssignment]
+    participant_id: uuid.UUID | None = None
     csrf_token: str
 
 
@@ -140,6 +142,7 @@ class InvitationResponse(APIModel):
     study_id: uuid.UUID | None
     expires_at: datetime
     accepted_at: datetime | None
+    revoked_at: datetime | None
     created_at: datetime
 
 
@@ -186,7 +189,7 @@ class MembershipResponse(APIModel):
 
 
 class ConsentGrantRequest(APIModel):
-    document_version: str = Field(min_length=1, max_length=100)
+    document_version: Literal["demo-nonproduction-v1"] = DEMO_CONSENT_DOCUMENT_VERSION
 
 
 class SharingUpdateRequest(APIModel):
@@ -203,6 +206,8 @@ class PatientParticipationResponse(APIModel):
     sharing_enabled: bool
     consent_status: ConsentStatus | None
     consent_document_version: str | None
+    demo_consent_available: bool
+    consent_notice: str
 
 
 class AuditEventResponse(APIModel):

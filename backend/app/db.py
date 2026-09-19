@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from typing import Annotated
 
-from fastapi import Request
+from fastapi import Depends, Request
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -28,7 +29,7 @@ def create_session_factory(engine: Engine) -> sessionmaker[OrmSession]:
 
 
 def get_db(request: Request) -> Generator[OrmSession, None, None]:
-    """Yield a request transaction and roll it back on any failed request."""
+    """Yield a transaction and roll it back on any failed path operation."""
 
     session: OrmSession = request.app.state.session_factory()
     try:
@@ -39,6 +40,10 @@ def get_db(request: Request) -> Generator[OrmSession, None, None]:
         raise
     finally:
         session.close()
+
+
+# FastAPI 0.116+ closes function-scoped yield dependencies before response transmission.
+DatabaseSession = Annotated[OrmSession, Depends(get_db, scope="function")]
 
 
 def assert_safe_test_database_url(database_url: str) -> None:

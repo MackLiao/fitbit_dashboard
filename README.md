@@ -14,7 +14,7 @@ finds that checkout, and the quoted variable handles a path containing spaces.
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/backend"
 PYTHON_311=/Users/mackliao/.pyenv/versions/3.11.12/bin/python3.11
-/opt/homebrew/bin/uv sync --python "$PYTHON_311"
+/opt/homebrew/bin/uv sync --frozen --python "$PYTHON_311"
 cp ../.env.example .env
 ```
 
@@ -25,7 +25,7 @@ example, after creating a local development database:
 ```sh
 createdb fieldwork
 DATABASE_URL='postgresql+psycopg://YOUR_POSTGRES_ROLE@127.0.0.1:5432/fieldwork' \
-  /opt/homebrew/bin/uv run alembic upgrade head
+  /opt/homebrew/bin/uv run --frozen alembic upgrade head
 ```
 
 Use the same `DATABASE_URL` in `backend/.env` for the API and CLI. Start the
@@ -34,7 +34,7 @@ service on the native development address expected by the Vite proxy:
 ```sh
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+/opt/homebrew/bin/uv run --frozen uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 The API health check is available at `http://127.0.0.1:8000/api/health`. The
@@ -52,7 +52,7 @@ createdb fitbit_test_fieldwork
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/backend"
 TEST_DATABASE_URL='postgresql+psycopg://YOUR_POSTGRES_ROLE@127.0.0.1:5432/fitbit_test_fieldwork' \
-  /opt/homebrew/bin/uv run pytest tests/test_foundation.py -q
+  /opt/homebrew/bin/uv run --frozen pytest tests/test_foundation.py -q
 ```
 
 Run the static checks with:
@@ -60,8 +60,8 @@ Run the static checks with:
 ```sh
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run ruff format app tests
-/opt/homebrew/bin/uv run ruff check app tests
+/opt/homebrew/bin/uv run --frozen ruff format --check .
+/opt/homebrew/bin/uv run --frozen ruff check .
 ```
 
 ## Explicit bootstrap commands
@@ -72,7 +72,7 @@ Create an initial administrator only through the CLI:
 ```sh
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run fieldwork bootstrap-admin \
+/opt/homebrew/bin/uv run --frozen fieldwork bootstrap-admin \
   --email admin@your-lab.example --password 'choose-a-long-local-password'
 ```
 
@@ -82,7 +82,7 @@ For a local synthetic demonstration only, set `DEMO_MODE=true` in
 ```sh
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run fieldwork demo-bootstrap
+/opt/homebrew/bin/uv run --frozen fieldwork demo-bootstrap
 ```
 
 The idempotent demo contains one study and these synthetic accounts, all using
@@ -94,8 +94,10 @@ the password `fieldwork-demo-only` unless `--password` is supplied:
 | Researcher | `researcher@example.test` |
 | Patient | `patient@example.test` |
 
-The demonstration consent record is explicitly nonproduction and is not a
-claim of study approval, participant consent, or ethics review.
+The consent-writing route is disabled unless `DEMO_MODE=true` outside
+production. When enabled, it records only `demo-nonproduction-v1`; the record
+is explicitly nonproduction and is not a claim of study approval, participant
+consent, or ethics review.
 
 ## Current scope
 

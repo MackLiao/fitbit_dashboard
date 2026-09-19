@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
-from app.config import Settings, get_settings
+from app.config import DEMO_CONSENT_DOCUMENT_VERSION, Settings, get_settings
 from app.db import create_database_engine, create_session_factory
 from app.models import (
     ConsentRecord,
@@ -136,7 +136,7 @@ def bootstrap_demo(settings: Settings, *, password: str = DEMO_PASSWORD) -> None
                     ConsentRecord(
                         enrollment_id=enrollment.id,
                         revision=1,
-                        document_version="demo-nonproduction-v1",
+                        document_version=DEMO_CONSENT_DOCUMENT_VERSION,
                         status=ConsentStatus.GRANTED,
                         recorded_by_user_id=patient.id,
                     )
