@@ -12,6 +12,12 @@ Keep Unix-socket paths short and validate their platform limit: the active workt
 
 API, worker and Vite are separate processes. The API must become ready only after its configured database is reachable and migrated. The worker must share the API's database, private storage and mode settings. Seed explicitly during bootstrap, never on import/startup, and preserve existing sharing/withdrawal decisions during an idempotent re-bootstrap. Initial bootstrap may seed the agreed 100-person, three-year synthetic dataset; subsequent starts should be fast.
 
+The existing `/api/health` is a process-liveness response and does not query the
+database. Add a distinct readiness check, or deliberately extend the contract,
+so launchers and container checks verify database connectivity and the expected
+migration head before declaring the service ready. Readiness failures must not
+return connection credentials or private filesystem paths.
+
 Use existing project lockfiles. Discover suitable runtime binaries with clear override variables, then documented environment-specific fallbacks. Current build host has uv, Python 3.11.12, PostgreSQL 14.18 and a bundled Node 24.19 runtime; avoid baking personal absolute paths into the portable lab configuration. Leave logs readable for diagnosis but do not log session, invitation or source tokens. Bind the demonstration web/API only to loopback.
 
 ## Lab package
@@ -25,6 +31,11 @@ The current host has no working container engine. Validate configuration and Doc
 ## Consistent recovery rehearsal
 
 Quiesce API and worker together. Capture a PostgreSQL dump plus a private-file snapshot as one backup with application revision, schema revision, creation time, dump digest and file digests. Avoid copying a live PostgreSQL data directory as the portable database backup. Reusable relative paths in database metadata must resolve under the selected storage root after restore.
+
+Treat backup and restore inputs as private data: refuse symlinks or escaping
+paths in inventories, keep snapshot directories private, and validate all
+digests before installing a restore. Do not overwrite the original database or
+storage as part of a recovery rehearsal.
 
 Restore only into a new, explicitly named database and private storage directory. Refuse accidental overwrite by default. Validate snapshot digests before restoration, run schema compatibility checks, verify referenced files exist and match expected hashes, and perform a permitted query against restored data. Include retained `SourceObservationSnapshot` files as well as raw contributions, canonical dataset partitions, and generated export artifacts: losing source candidates are needed to reconcile later revisions correctly. Compare a representative export manifest or dataset revision and record the measured result. Keep the original working demonstration intact.
 
