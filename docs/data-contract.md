@@ -334,8 +334,11 @@ ingestion job. Admins may inspect safe export receipts and retry final jobs at
 Generation captures daily-summary revisions, canonical current partitions,
 and canonical plus contributing immutable sleep revisions in one
 repeatable-read transaction before any export query. `snapshot_at` marks even
-an intentionally empty snapshot. Authorization is checked again while the
-worker captures inputs, before publication, and before download. If any one
+an intentionally empty snapshot. The shared worker orders eligible ingestion
+and export jobs by `(created_at, id)`; `next_run_at` and expired leases only
+control eligibility, so a retry retains its position after backoff.
+Authorization is checked again while the worker captures inputs, before
+publication, and before download. If any one
 selected participant loses the required sharing/consent/study relationship,
 the whole job fails; it is never silently reduced. A completed ZIP remains
 bound to its captured immutable inputs after later imports.

@@ -1624,7 +1624,7 @@ def _rebuild_sleep_summary(db: OrmSession, participant_id: uuid.UUID, local_day:
     if not selections:
         _remove_current_daily_summary(db, participant_id, MetricName.SLEEP, local_day)
         return
-    durations = [_sleep_minutes(selection.session) for selection in selections]
+    durations = [sleep_minutes(selection.session) for selection in selections]
     value_decimal = (
         _decimal_minutes(sum(durations, Decimal(0)))
         if all(duration is not None for duration in durations)
@@ -1649,14 +1649,14 @@ def _rebuild_sleep_summary(db: OrmSession, participant_id: uuid.UUID, local_day:
     )
 
 
-def _sleep_minutes(session: SleepSessionRevision) -> Decimal | None:
+def sleep_minutes(session: SleepSessionRevision) -> Decimal | None:
     """Prefer a source summary, otherwise derive only complete known sleep stages."""
 
     summary = session.summary
     if type(summary) is dict and type(summary.get("asleep_minutes")) is int:
         asleep_minutes = summary["asleep_minutes"]
         if 0 <= asleep_minutes <= INT64_MAX:
-            return Decimal(asleep_minutes)
+            return _decimal_minutes(Decimal(asleep_minutes))
     if (
         not session.processed
         or session.stages_status != SleepStagesStatus.AVAILABLE

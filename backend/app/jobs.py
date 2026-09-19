@@ -81,7 +81,11 @@ def create_source_sync_job(
 def claim_next_job(
     db: OrmSession, *, now: datetime | None = None, lease_seconds: int = DEFAULT_LEASE_SECONDS
 ) -> ClaimedJob | None:
-    """Lock one due or expired job with SKIP LOCKED and issue a fresh opaque claim token."""
+    """Claim one eligible job by stable ``(created_at, id)`` queue order.
+
+    ``next_run_at`` and an expired lease only control eligibility. A retried job
+    keeps its original queue position once its bounded backoff delay has elapsed.
+    """
 
     if lease_seconds < 1:
         raise ValueError("lease_seconds must be positive")
@@ -103,7 +107,7 @@ def claim_next_job(
                     ),
                 )
             )
-            .order_by(IngestionJob.next_run_at, IngestionJob.created_at)
+            .order_by(IngestionJob.created_at, IngestionJob.id)
             .limit(1)
             .with_for_update(skip_locked=True)
         )

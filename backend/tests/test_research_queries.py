@@ -34,7 +34,7 @@ from app.research import (
 from app.storage import PrivateStorage
 
 from .conftest import create_participant, create_study, create_user, grant_admin, grant_researcher
-from .test_publication import _claim, _contribution, _step
+from .test_publication import _claim, _contribution, _sleep, _step
 
 
 def test_research_directory_requires_the_chosen_active_study_and_hides_identity_fields(app) -> None:
@@ -494,6 +494,77 @@ def test_comparison_retains_selected_revision_when_current_source_replaces_same_
     assert rows[0].value_integer == 10
     assert rows[0].provenance == ("mock",)
     assert rows[0].synthetic_status == "synthetic"
+
+
+def test_sleep_detail_derives_complete_stages_and_keeps_pending_duration_unknown(
+    app, tmp_path
+) -> None:
+    storage = PrivateStorage(tmp_path)
+    complete_day = date(2026, 5, 8)
+    pending_day = complete_day + timedelta(days=1)
+    with app.state.session_factory() as db:
+        study = create_study(db, "SLEEPDETAILDURATION")
+        researcher = create_user(db, "sleep-detail-researcher@example.test")
+        patient = create_user(db, "sleep-detail-patient@example.test")
+        grant_researcher(db, researcher, study)
+        participant, _ = create_participant(db, patient, study, code="P-SLEEP-DETAIL")
+        complete_claim = _claim(db, participant.id, storage, "sleep-detail-complete")
+        publish_contribution(
+            db,
+            storage,
+            complete_claim,
+            _contribution(sleep=(_sleep(complete_day, key="complete", summary=None),)),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        pending_claim = _claim(db, participant.id, storage, "sleep-detail-pending")
+        publish_contribution(
+            db,
+            storage,
+            pending_claim,
+            _contribution(
+                sleep=(
+                    _sleep(
+                        pending_day,
+                        key="pending",
+                        processed=False,
+                        stages_status="pending",
+                        summary=None,
+                    ),
+                )
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        db.commit()
+
+    with app.state.session_factory() as db:
+        daily = {
+            row.local_date: row
+            for row in daily_trends(
+                db,
+                researcher,
+                participant.id,
+                start_date=complete_day,
+                end_date=pending_day,
+                study_id=study.id,
+            )
+            if row.metric == MetricName.SLEEP
+        }
+        details = {
+            row.end_local_date: row
+            for row in sleep_sessions(
+                db,
+                researcher,
+                participant.id,
+                start_date=complete_day,
+                end_date=pending_day,
+                study_id=study.id,
+            )
+        }
+
+    assert daily[complete_day].value_decimal == Decimal("480.0000")
+    assert details[complete_day].asleep_minutes == daily[complete_day].value_decimal
+    assert daily[pending_day].value_decimal is None
+    assert details[pending_day].asleep_minutes is None
 
 
 def test_sleep_query_uses_end_local_date_and_returns_offsets_without_source_keys(app) -> None:

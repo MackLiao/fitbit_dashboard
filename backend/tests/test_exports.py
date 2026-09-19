@@ -17,6 +17,7 @@ from app.exports import (
     _capture_export_snapshot,
     claim_next_export_job,
     create_export_job,
+    fail_export_claim,
     process_claimed_export_job,
 )
 from app.ingestion import ARCHIVE_FORMAT, build_sample_archive
@@ -40,12 +41,13 @@ from app.models import (
     SleepStagesStatus,
     SleepType,
 )
-from app.publication import publish_demo_daily_summary
+from app.publication import publish_contribution, publish_demo_daily_summary
 from app.research import sleep_sessions
 from app.storage import PrivateStorage
 from app.worker import process_claimed_job, run_worker_once
 
 from .conftest import create_participant, create_study, create_user, grant_researcher
+from .test_publication import _claim, _contribution, _sleep
 
 
 def test_daily_export_uses_a_private_immutable_snapshot_and_hashes_each_file(app, tmp_path) -> None:
@@ -105,6 +107,85 @@ def test_daily_export_uses_a_private_immutable_snapshot_and_hashes_each_file(app
             for filename, expected in manifest["files"].items():
                 assert hashlib.sha256(archive.read(filename)).hexdigest() == expected["sha256"]
         db.commit()
+
+
+def test_detail_sleep_export_uses_stage_duration_fallback_and_keeps_pending_unknown(
+    app, tmp_path
+) -> None:
+    storage = PrivateStorage(tmp_path)
+    complete_day = date(2026, 5, 10)
+    pending_day = complete_day + timedelta(days=1)
+    with app.state.session_factory() as db:
+        study = create_study(db, "EXPORTSLEEPDURATION")
+        researcher = create_user(db, "export-sleep-researcher@example.test")
+        patient = create_user(db, "export-sleep-patient@example.test")
+        grant_researcher(db, researcher, study)
+        participant, _ = create_participant(db, patient, study, code="P-EXPORT-SLEEP")
+        complete_claim = _claim(db, participant.id, storage, "export-sleep-complete")
+        publish_contribution(
+            db,
+            storage,
+            complete_claim,
+            _contribution(sleep=(_sleep(complete_day, key="complete", summary=None),)),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        pending_claim = _claim(db, participant.id, storage, "export-sleep-pending")
+        publish_contribution(
+            db,
+            storage,
+            pending_claim,
+            _contribution(
+                sleep=(
+                    _sleep(
+                        pending_day,
+                        key="pending",
+                        processed=False,
+                        stages_status="pending",
+                        summary=None,
+                    ),
+                )
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        job = create_export_job(
+            db,
+            researcher,
+            study.id,
+            participant_ids=(participant.id,),
+            start_date=complete_day,
+            end_date=pending_day,
+            measures=(MetricName.SLEEP,),
+            resolution=ExportResolution.DETAIL,
+        )
+        job_id = job.id
+        db.commit()
+
+    with app.state.session_factory() as db:
+        claim = claim_next_export_job(db)
+        assert claim is not None
+        db.commit()
+    assert (
+        process_claimed_export_job(app.state.session_factory, storage, claim).status
+        == JobStatus.SUCCEEDED
+    )
+
+    with app.state.session_factory() as db:
+        job = db.get(ExportJob, job_id)
+        assert job is not None and job.artifact_relative_path is not None
+        with zipfile.ZipFile(BytesIO(storage.read_bytes(job.artifact_relative_path))) as archive:
+            daily = {
+                row["local_date"]: row
+                for row in csv.DictReader(StringIO(archive.read("daily.csv").decode()))
+            }
+            sleep = {
+                row["end_local_date"]: row
+                for row in csv.DictReader(StringIO(archive.read("sleep-sessions.csv").decode()))
+            }
+
+    assert daily[complete_day.isoformat()]["value_decimal"] == "480.0000"
+    assert sleep[complete_day.isoformat()]["asleep_minutes"] == "480.0000"
+    assert daily[pending_day.isoformat()]["value_decimal"] == ""
+    assert sleep[pending_day.isoformat()]["asleep_minutes"] == ""
 
 
 def test_supported_synthetic_upload_retains_raw_lineage_and_synthetic_status(app, tmp_path) -> None:
@@ -441,9 +522,9 @@ def test_shared_worker_claims_export_when_no_ingestion_job_is_due(app, tmp_path)
     assert result.status == JobStatus.SUCCEEDED
 
 
-def test_shared_worker_claims_the_oldest_due_job_across_both_queues(app, tmp_path) -> None:
+def test_shared_worker_keeps_created_order_across_due_retries_and_queues(app, tmp_path) -> None:
     local_day = date(2025, 1, 2)
-    queued_at = datetime.now(UTC)
+    queued_at = datetime.now(UTC) - timedelta(minutes=1)
     with app.state.session_factory() as db:
         study = create_study(db, "WORKERFAIR")
         researcher = create_user(db, "researcher-worker-fair@example.test")
@@ -453,7 +534,7 @@ def test_shared_worker_claims_the_oldest_due_job_across_both_queues(app, tmp_pat
         publish_demo_daily_summary(
             db, participant.id, MetricName.STEPS, local_day, value_integer=1, observed_count=1
         )
-        export = create_export_job(
+        older_export = create_export_job(
             db,
             researcher,
             study.id,
@@ -463,8 +544,30 @@ def test_shared_worker_claims_the_oldest_due_job_across_both_queues(app, tmp_pat
             measures=(MetricName.STEPS,),
             resolution=ExportResolution.DAILY,
         )
-        export.created_at = queued_at - timedelta(seconds=2)
-        export.next_run_at = queued_at - timedelta(seconds=1)
+        older_export.created_at = queued_at - timedelta(seconds=100)
+        older_export.next_run_at = queued_at
+        first_claim = claim_next_export_job(db, now=queued_at)
+        assert first_claim is not None and first_claim.job_id == older_export.id
+        retried = fail_export_claim(
+            db,
+            first_claim,
+            code="transient_fixture",
+            transient=True,
+            now=queued_at,
+        )
+        assert retried.next_run_at == queued_at + timedelta(seconds=5)
+        newer_export = create_export_job(
+            db,
+            researcher,
+            study.id,
+            participant_ids=(participant.id,),
+            start_date=local_day,
+            end_date=local_day,
+            measures=(MetricName.STEPS,),
+            resolution=ExportResolution.DAILY,
+        )
+        newer_export.created_at = queued_at - timedelta(seconds=10)
+        newer_export.next_run_at = queued_at + timedelta(seconds=4)
         raw = RawContribution(
             participant_id=participant.id,
             kind=ContributionKind.UPLOAD,
@@ -477,10 +580,11 @@ def test_shared_worker_claims_the_oldest_due_job_across_both_queues(app, tmp_pat
         db.add(raw)
         db.flush()
         ingestion = create_import_job(db, participant.id, raw, requested_by_user_id=patient.id)
-        ingestion.created_at = queued_at
-        ingestion.next_run_at = queued_at - timedelta(seconds=1)
-        export_id = export.id
+        ingestion.created_at = queued_at - timedelta(seconds=50)
+        ingestion.next_run_at = queued_at + timedelta(seconds=3)
+        export_id = older_export.id
         ingestion_id = ingestion.id
+        newer_export_id = newer_export.id
         db.commit()
 
     settings = Settings(
@@ -498,6 +602,8 @@ def test_shared_worker_claims_the_oldest_due_job_across_both_queues(app, tmp_pat
     with app.state.session_factory() as db:
         queued_ingestion = db.get(IngestionJob, ingestion_id)
         assert queued_ingestion is not None and queued_ingestion.status == JobStatus.QUEUED
+        queued_newer_export = db.get(ExportJob, newer_export_id)
+        assert queued_newer_export is not None and queued_newer_export.status == JobStatus.QUEUED
 
 
 def test_stale_export_claim_cannot_publish_over_a_reclaimed_attempt(app, tmp_path) -> None:

@@ -154,6 +154,49 @@ def test_transient_failure_retries_with_a_bounded_backoff_then_becomes_final(app
         assert final.failure_code == "provider_timeout"
 
 
+def test_due_ingestion_retry_keeps_its_original_created_order(app) -> None:
+    queued_at = datetime.now(UTC)
+    with app.state.session_factory() as session:
+        study = create_study(session, "RETRY-ORDER")
+        patient = create_user(session, "retry-order-patient@example.test")
+        participant, _ = create_participant(session, patient, study, code="P-RETRY-ORDER")
+        older_raw = _raw_contribution(session, participant.id, digest="e" * 64)
+        older = create_import_job(
+            session,
+            participant.id,
+            older_raw,
+            requested_by_user_id=patient.id,
+        )
+        older.created_at = queued_at - timedelta(seconds=100)
+        older.next_run_at = queued_at
+        newer_raw = _raw_contribution(session, participant.id, digest="f" * 64)
+        newer = create_import_job(
+            session,
+            participant.id,
+            newer_raw,
+            requested_by_user_id=patient.id,
+        )
+        newer.created_at = queued_at - timedelta(seconds=10)
+        newer.next_run_at = queued_at + timedelta(seconds=4)
+        first = claim_next_job(session, now=queued_at)
+        assert first is not None and first.job_id == older.id
+        retried = fail_claim(
+            session,
+            first,
+            code="provider_timeout",
+            transient=True,
+            now=queued_at,
+        )
+        assert retried.next_run_at == queued_at + timedelta(seconds=5)
+        older_id = older.id
+        session.commit()
+
+    with app.state.session_factory() as session:
+        retry = claim_next_job(session, now=queued_at + timedelta(seconds=6))
+        assert retry is not None and retry.job_id == older_id
+        session.commit()
+
+
 def test_long_lived_session_refreshes_claim_before_allowing_completion(app) -> None:
     with app.state.session_factory() as session:
         study = create_study(session, "STALE-CLAIM")

@@ -114,6 +114,12 @@ cd "$REPO_ROOT/backend"
 /opt/homebrew/bin/uv run --frozen fieldwork worker loop --poll-seconds 5
 ```
 
+Across the ingestion and export queues, due work is claimed in stable
+`(created_at, id)` order. `next_run_at` and an expired lease only make a job
+eligible; a retry keeps its original position after its bounded backoff delay.
+Concurrent workers use PostgreSQL `SKIP LOCKED`, so a locked earliest job does
+not block another eligible job from being claimed.
+
 In explicit non-production demo mode, a patient can download/upload the
 documented synthetic ZIP and connect a visibly mock source. The worker uses the
 same archive parsing, authorization, normalization, and atomic publication path

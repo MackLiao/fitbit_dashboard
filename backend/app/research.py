@@ -41,6 +41,7 @@ from app.publication import (
     select_current_dataset,
     select_current_sleep_session_index_range,
     select_current_sleep_sessions_range,
+    sleep_minutes,
 )
 from app.storage import PrivateStorage
 
@@ -1097,7 +1098,7 @@ def sleep_sessions(
             sleep_type=selection.session.sleep_type.value,
             processed=selection.session.processed,
             stages_status=selection.session.stages_status.value,
-            asleep_minutes=_session_asleep_minutes(selection.session.summary),
+            asleep_minutes=sleep_minutes(selection.session),
             provenance=selection.session.provenance.value,
             synthetic=(
                 True
@@ -1237,8 +1238,3 @@ def _aggregate_heart_rate(rows) -> tuple[IntradayHeartRate, ...]:
             )
         )
     return tuple(result)
-
-
-def _session_asleep_minutes(summary: dict | None) -> Decimal | None:
-    value = (summary or {}).get("asleep_minutes")
-    return Decimal(value) if isinstance(value, int) else None

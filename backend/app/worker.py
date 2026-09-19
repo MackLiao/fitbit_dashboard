@@ -228,7 +228,13 @@ def schedule_due_mock_sources(
 
 
 def run_worker_once(settings: Settings, *, schedule_sources: bool = True) -> WorkerResult | None:
-    """Claim and process one oldest due ingestion or cohort-export job."""
+    """Claim one eligible job by stable global ``(created_at, id)`` order.
+
+    A due ``next_run_at`` or expired lease makes a job eligible; it does not
+    change priority. The queue-specific claims use the same ordering, while
+    ``SKIP LOCKED`` permits another eligible item when a concurrent worker owns
+    the earliest row.
+    """
 
     from app.db import create_database_engine, create_session_factory
 
@@ -245,51 +251,54 @@ def run_worker_once(settings: Settings, *, schedule_sources: bool = True) -> Wor
             )
         with session_factory() as db:
             try:
-                ingestion_created_at = db.scalar(
-                    select(IngestionJob.created_at)
+                claimed_at = datetime.now(UTC)
+                ingestion_candidate = db.execute(
+                    select(IngestionJob.created_at, IngestionJob.id)
                     .where(
                         or_(
                             and_(
                                 IngestionJob.status == JobStatus.QUEUED,
-                                IngestionJob.next_run_at <= datetime.now(UTC),
+                                IngestionJob.next_run_at <= claimed_at,
                             ),
                             and_(
                                 IngestionJob.status == JobStatus.RUNNING,
-                                IngestionJob.lease_expires_at <= datetime.now(UTC),
+                                IngestionJob.lease_expires_at <= claimed_at,
                             ),
                         )
                     )
                     .order_by(IngestionJob.created_at, IngestionJob.id)
                     .limit(1)
-                )
-                export_created_at = db.scalar(
-                    select(ExportJob.created_at)
+                ).one_or_none()
+                export_candidate = db.execute(
+                    select(ExportJob.created_at, ExportJob.id)
                     .where(
                         or_(
                             and_(
                                 ExportJob.status == JobStatus.QUEUED,
-                                ExportJob.next_run_at <= datetime.now(UTC),
+                                ExportJob.next_run_at <= claimed_at,
                             ),
                             and_(
                                 ExportJob.status == JobStatus.RUNNING,
-                                ExportJob.lease_expires_at <= datetime.now(UTC),
+                                ExportJob.lease_expires_at <= claimed_at,
                             ),
                         )
                     )
                     .order_by(ExportJob.created_at, ExportJob.id)
                     .limit(1)
+                ).one_or_none()
+                prefer_export = export_candidate is not None and (
+                    ingestion_candidate is None
+                    or (export_candidate[0], export_candidate[1].int)
+                    < (ingestion_candidate[0], ingestion_candidate[1].int)
                 )
-                prefer_export = export_created_at is not None and (
-                    ingestion_created_at is None or export_created_at <= ingestion_created_at
-                )
-                claim = None if prefer_export else claim_next_job(db)
-                export_claim = claim_next_export_job(db) if prefer_export else None
+                claim = None if prefer_export else claim_next_job(db, now=claimed_at)
+                export_claim = claim_next_export_job(db, now=claimed_at) if prefer_export else None
                 # A concurrently claimed preferred job must not make an older
                 # job from the other queue wait for another worker invocation.
                 if claim is None and export_claim is None:
-                    claim = claim_next_job(db)
+                    claim = claim_next_job(db, now=claimed_at)
                 if claim is None and export_claim is None:
-                    export_claim = claim_next_export_job(db)
+                    export_claim = claim_next_export_job(db, now=claimed_at)
                 db.commit()
             except Exception:
                 db.rollback()

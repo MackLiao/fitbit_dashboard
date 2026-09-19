@@ -17,7 +17,7 @@ from typing import BinaryIO
 
 from sqlalchemy import and_, insert, or_, select
 from sqlalchemy.orm import Session as OrmSession
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import selectinload, sessionmaker
 
 from app.access import AccessDenied
 from app.models import (
@@ -43,6 +43,7 @@ from app.publication import (
     PublicationValidationError,
     resolve_source_lineage_metadata,
     select_current_sleep_sessions_range,
+    sleep_minutes,
 )
 from app.research import (
     MAX_DAILY_RANGE_DAYS,
@@ -156,7 +157,11 @@ def claim_next_export_job(
     now: datetime | None = None,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
 ) -> ClaimedExportJob | None:
-    """Claim exactly one due export with a PostgreSQL lease and SKIP LOCKED."""
+    """Claim one eligible export by stable ``(created_at, id)`` queue order.
+
+    ``next_run_at`` and an expired lease only control eligibility. A retried job
+    keeps its original queue position once its bounded backoff delay has elapsed.
+    """
 
     if lease_seconds < 1:
         raise ValueError("lease_seconds must be positive")
@@ -178,7 +183,7 @@ def claim_next_export_job(
                     ),
                 )
             )
-            .order_by(ExportJob.next_run_at, ExportJob.created_at, ExportJob.id)
+            .order_by(ExportJob.created_at, ExportJob.id)
             .limit(1)
             .with_for_update(skip_locked=True)
         )
@@ -1069,15 +1074,17 @@ def _sleep_session_csv_rows(db: OrmSession, export_id: uuid.UUID) -> Iterable[tu
             ExportInputRevision.export_job_id == export_id,
             ExportInputRevision.input_kind == "sleep_session",
         )
+        .options(selectinload(SleepSessionRevision.stages))
         .order_by(
             ExportParticipant.participant_code,
             SleepSessionRevision.end_local_date,
             SleepSessionRevision.start_time_utc,
             SleepSessionRevision.id,
         )
+        .execution_options(yield_per=SNAPSHOT_BATCH_SIZE)
     )
     for participant_code, session, synthetic_status in db.execute(statement):
-        asleep = (session.summary or {}).get("asleep_minutes")
+        asleep = sleep_minutes(session)
         yield (
             participant_code,
             session.end_local_date,
