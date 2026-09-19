@@ -123,31 +123,73 @@ def claim_next_job(
             continue
         if job.status == JobStatus.RUNNING:
             _close_attempt(db, job, job.claim_token, "lease_expired", "lease_expired", claimed_at)
-        token = secrets.token_urlsafe(32)
-        job.status = JobStatus.RUNNING
-        job.attempt_count += 1
-        job.claim_token = token
-        job.claimed_at = claimed_at
-        job.last_heartbeat_at = claimed_at
-        job.lease_expires_at = claimed_at + timedelta(seconds=lease_seconds)
-        job.failure_code = None
-        job.failure_detail = None
-        job.completed_at = None
-        db.add(
-            JobAttempt(
-                job_id=job.id,
-                attempt_number=job.attempt_count,
-                claim_token=token,
-                started_at=claimed_at,
-            )
+        return _start_claim(db, job, claimed_at, lease_seconds)
+
+
+def claim_job_by_id(
+    db: OrmSession,
+    job_id: uuid.UUID,
+    *,
+    now: datetime | None = None,
+    lease_seconds: int = DEFAULT_LEASE_SECONDS,
+) -> ClaimedJob | None:
+    """Claim one known queued job without consuming another queue item's lease.
+
+    Explicit demo seeding uses this narrow primitive to publish its own bounded
+    synthetic windows through the same durable ingestion path while leaving any
+    unrelated imported work for the ordinary worker.
+    """
+
+    if lease_seconds < 1:
+        raise ValueError("lease_seconds must be positive")
+    db.flush()
+    claimed_at = _now(now)
+    job = db.scalar(
+        select(IngestionJob)
+        .execution_options(populate_existing=True)
+        .where(
+            IngestionJob.id == job_id,
+            IngestionJob.status == JobStatus.QUEUED,
+            IngestionJob.next_run_at <= claimed_at,
         )
-        db.flush()
-        return ClaimedJob(
+        .with_for_update()
+    )
+    if job is None:
+        return None
+    return _start_claim(db, job, claimed_at, lease_seconds)
+
+
+def _start_claim(
+    db: OrmSession,
+    job: IngestionJob,
+    claimed_at: datetime,
+    lease_seconds: int,
+) -> ClaimedJob:
+    token = secrets.token_urlsafe(32)
+    job.status = JobStatus.RUNNING
+    job.attempt_count += 1
+    job.claim_token = token
+    job.claimed_at = claimed_at
+    job.last_heartbeat_at = claimed_at
+    job.lease_expires_at = claimed_at + timedelta(seconds=lease_seconds)
+    job.failure_code = None
+    job.failure_detail = None
+    job.completed_at = None
+    db.add(
+        JobAttempt(
             job_id=job.id,
-            claim_token=token,
             attempt_number=job.attempt_count,
-            job=job,
+            claim_token=token,
+            started_at=claimed_at,
         )
+    )
+    db.flush()
+    return ClaimedJob(
+        job_id=job.id,
+        claim_token=token,
+        attempt_number=job.attempt_count,
+        job=job,
+    )
 
 
 def verify_claim(db: OrmSession, claim: ClaimedJob, *, now: datetime | None = None) -> IngestionJob:

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from email_validator import EmailNotValidError, validate_email
@@ -21,9 +22,11 @@ from app.config import DEMO_CONSENT_DOCUMENT_VERSION
 from app.models import (
     ConsentStatus,
     EnrollmentStatus,
+    ExportResolution,
     JobKind,
     JobStatus,
     MembershipRole,
+    MetricName,
     SourceConnectionStatus,
     SourceProvider,
 )
@@ -271,3 +274,214 @@ class ProviderAvailabilityResponse(APIModel):
     mock_available: bool
     live_google_available: bool
     synthetic_notice: str
+
+
+# Research data contracts deliberately distinguish local calendar dates from
+# timestamp instants.  These models contain coded participant identities only.
+class ResearchStudyResponse(APIModel):
+    id: uuid.UUID
+    code: str
+
+
+class ResearchParticipantResponse(APIModel):
+    id: uuid.UUID
+    participant_code: str
+
+
+class DailyTrendRowResponse(APIModel):
+    local_date: date
+    metric: MetricName
+    value_integer: int | None
+    value_decimal: Decimal | None
+    observed_count: int | None
+    raw_observation_count: int | None
+    provenance: str
+    conflict_count: int
+    summary_revision_id: uuid.UUID
+
+
+class DailyTrendResponse(APIModel):
+    rows: list[DailyTrendRowResponse]
+    units: dict[str, str]
+    aggregation: dict[str, str]
+    time_basis: str
+    observation_availability: str
+    missing_convention: str
+
+
+class MetricCoverageResponse(APIModel):
+    metric: MetricName
+    first_date: date
+    last_date: date
+    available_days: int
+    raw_detail_days: int
+    raw_detail_session_count: int | None
+    availability_meaning: str
+
+
+class CohortCoverageResponse(APIModel):
+    participant_id: uuid.UUID
+    participant_code: str
+    coverage: list[MetricCoverageResponse]
+
+
+class MetricDateAvailabilityResponse(APIModel):
+    local_date: date
+    metric: MetricName
+    daily_available: bool
+    raw_detail_available: bool
+    raw_detail_session_count: int | None
+    provenance: str | None
+
+
+class CohortDateCoverageResponse(APIModel):
+    participant_id: uuid.UUID
+    participant_code: str
+    rows: list[MetricDateAvailabilityResponse]
+    availability_meaning: str
+
+
+class AvailableDateRangeResponse(APIModel):
+    daily_first_date: date | None
+    daily_last_date: date | None
+    raw_first_date: date | None
+    raw_last_date: date | None
+    time_basis: str
+    availability_meaning: str
+
+
+class CohortAvailableDateRangeResponse(APIModel):
+    participant_count: int
+    daily_first_date: date | None
+    daily_last_date: date | None
+    raw_first_date: date | None
+    raw_last_date: date | None
+    time_basis: str
+    availability_meaning: str
+
+
+class DescriptiveComparisonResponse(APIModel):
+    participant_id: uuid.UUID
+    participant_code: str
+    metric: MetricName
+    available_days: int
+    value_days: int
+    value_integer: int | None
+    value_decimal: Decimal | None
+    session_count: int | None
+    aggregation: str
+    missing_convention: str
+
+
+class DetailDatesResponse(APIModel):
+    metric: MetricName
+    local_dates: list[date]
+    time_basis: str
+    observation_availability: str
+
+
+class IntradayStepsRowResponse(APIModel):
+    start_time_utc: datetime
+    end_time_utc: datetime
+    start_offset_seconds: int
+    end_offset_seconds: int
+    count: int
+
+
+class IntradayHeartRateRowResponse(APIModel):
+    sample_time_utc: datetime
+    offset_seconds: int
+    beats_per_minute: Decimal
+
+
+class IntradayStepsResponse(APIModel):
+    local_date: date
+    rows: list[IntradayStepsRowResponse]
+    original_observation_count: int
+    units: dict[str, str]
+    aggregation: str
+    provenance: str | None
+    time_basis: str
+    missing_convention: str
+
+
+class IntradayHeartRateResponse(APIModel):
+    local_date: date
+    rows: list[IntradayHeartRateRowResponse]
+    original_observation_count: int
+    units: dict[str, str]
+    aggregation: str
+    provenance: str | None
+    time_basis: str
+    missing_convention: str
+
+
+class SleepStageResponse(APIModel):
+    position: int
+    start_time_utc: datetime
+    end_time_utc: datetime
+    start_offset_seconds: int
+    end_offset_seconds: int
+    stage_type: str
+
+
+class SleepSessionResponse(APIModel):
+    session_revision_id: uuid.UUID
+    contributing_revision_ids: list[uuid.UUID]
+    end_local_date: date
+    start_time_utc: datetime
+    end_time_utc: datetime
+    start_offset_seconds: int
+    end_offset_seconds: int
+    sleep_type: str
+    processed: bool
+    stages_status: str
+    asleep_minutes: Decimal | None
+    provenance: str
+    synthetic: bool
+    stages: list[SleepStageResponse]
+
+
+class SleepSessionsResponse(APIModel):
+    rows: list[SleepSessionResponse]
+    units: dict[str, str]
+    aggregation: str
+    time_basis: str
+    missing_convention: str
+
+
+class ExportCreateRequest(APIModel):
+    participant_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+    start_date: date
+    end_date: date
+    measures: list[MetricName] = Field(min_length=1, max_length=3)
+    resolution: ExportResolution
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> ExportCreateRequest:
+        if len(set(self.participant_ids)) != len(self.participant_ids):
+            raise ValueError("participant_ids must not contain duplicates")
+        if len(set(self.measures)) != len(self.measures):
+            raise ValueError("measures must not contain duplicates")
+        if self.end_date < self.start_date:
+            raise ValueError("end_date must be on or after start_date")
+        return self
+
+
+class ExportReceipt(APIModel):
+    id: uuid.UUID
+    study_id: uuid.UUID
+    requested_start_date: date
+    requested_end_date: date
+    measures: list[str]
+    resolution: ExportResolution
+    participant_count: int
+    status: JobStatus
+    attempt_count: int
+    max_attempts: int
+    created_at: datetime
+    completed_at: datetime | None
+    failure_code: str | None
+    failure_detail: str | None
+    warnings: list[str]
+    result_counts: dict[str, int]

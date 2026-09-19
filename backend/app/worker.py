@@ -9,10 +9,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import sessionmaker
 
+from app.exports import claim_next_export_job, process_claimed_export_job
 from app.ingestion import ArchiveFormatError, parse_synthetic_archive
 from app.jobs import (
     ClaimedJob,
@@ -26,6 +27,7 @@ from app.jobs import (
 )
 from app.models import (
     ContributionKind,
+    ExportJob,
     IngestionJob,
     JobKind,
     JobStatus,
@@ -218,7 +220,7 @@ def schedule_due_mock_sources(
 
 
 def run_worker_once(settings: Settings, *, schedule_sources: bool = True) -> WorkerResult | None:
-    """Claim and process at most one job in a fresh standalone worker invocation."""
+    """Claim and process one oldest due ingestion or cohort-export job."""
 
     from app.db import create_database_engine, create_session_factory
 
@@ -235,14 +237,64 @@ def run_worker_once(settings: Settings, *, schedule_sources: bool = True) -> Wor
             )
         with session_factory() as db:
             try:
-                claim = claim_next_job(db)
+                ingestion_created_at = db.scalar(
+                    select(IngestionJob.created_at)
+                    .where(
+                        or_(
+                            and_(
+                                IngestionJob.status == JobStatus.QUEUED,
+                                IngestionJob.next_run_at <= datetime.now(UTC),
+                            ),
+                            and_(
+                                IngestionJob.status == JobStatus.RUNNING,
+                                IngestionJob.lease_expires_at <= datetime.now(UTC),
+                            ),
+                        )
+                    )
+                    .order_by(IngestionJob.created_at, IngestionJob.id)
+                    .limit(1)
+                )
+                export_created_at = db.scalar(
+                    select(ExportJob.created_at)
+                    .where(
+                        or_(
+                            and_(
+                                ExportJob.status == JobStatus.QUEUED,
+                                ExportJob.next_run_at <= datetime.now(UTC),
+                            ),
+                            and_(
+                                ExportJob.status == JobStatus.RUNNING,
+                                ExportJob.lease_expires_at <= datetime.now(UTC),
+                            ),
+                        )
+                    )
+                    .order_by(ExportJob.created_at, ExportJob.id)
+                    .limit(1)
+                )
+                prefer_export = export_created_at is not None and (
+                    ingestion_created_at is None or export_created_at <= ingestion_created_at
+                )
+                claim = None if prefer_export else claim_next_job(db)
+                export_claim = claim_next_export_job(db) if prefer_export else None
+                # A concurrently claimed preferred job must not make an older
+                # job from the other queue wait for another worker invocation.
+                if claim is None and export_claim is None:
+                    claim = claim_next_job(db)
+                if claim is None and export_claim is None:
+                    export_claim = claim_next_export_job(db)
                 db.commit()
             except Exception:
                 db.rollback()
                 raise
+        if claim is not None:
+            return process_claimed_job(session_factory, storage, claim, allow_mock=allow_mock)
+        if export_claim is not None:
+            result = process_claimed_export_job(session_factory, storage, export_claim)
+            return WorkerResult(
+                job_id=result.job_id, status=result.status, failure_code=result.failure_code
+            )
         if claim is None:
             return None
-        return process_claimed_job(session_factory, storage, claim, allow_mock=allow_mock)
     finally:
         engine.dispose()
 

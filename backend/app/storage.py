@@ -7,11 +7,11 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import BinaryIO, Literal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -35,6 +35,11 @@ class StoredFile:
 @dataclass(frozen=True)
 class StoredPartition(StoredFile):
     row_count: int
+
+
+@dataclass(frozen=True)
+class StoredArtifact(StoredFile):
+    byte_size: int
 
 
 _SAFE_SUFFIX = re.compile(r"^\.[a-z0-9]{1,12}$")
@@ -181,12 +186,73 @@ class PrivateStorage:
             raise StoragePathError("export file suffix is invalid")
         return self._write_atomic(f"exports/{uuid.uuid4()}{suffix}", payload)
 
+    def write_export_stream(
+        self,
+        writer: Callable[[object], None],
+        *,
+        suffix: str = ".zip",
+    ) -> StoredArtifact:
+        """Write a private export incrementally without retaining the ZIP in memory.
+
+        The callback receives a binary file object positioned at a new private
+        temporary path.  The completed artifact is atomically published only
+        after the callback returns successfully.
+        """
+
+        if not _SAFE_SUFFIX.fullmatch(suffix):
+            raise StoragePathError("export file suffix is invalid")
+        relative = f"exports/{uuid.uuid4()}{suffix}"
+        target = self._path_for(relative)
+        self._ensure_parent(target)
+        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            self._create_private_file(temporary)
+            with temporary.open("wb") as handle:
+                writer(handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+        return StoredArtifact(
+            relative_path=relative,
+            content_digest=self._digest_path(target),
+            byte_size=target.stat().st_size,
+        )
+
     def read_bytes(self, relative_path: str) -> bytes:
         path = self._path_for(relative_path)
         try:
             return path.read_bytes()
         except FileNotFoundError as error:
             raise StoragePathError("private storage object is unavailable") from error
+
+    def open_for_stream(self, relative_path: str) -> BinaryIO:
+        """Open a private object now, before an HTTP response is committed."""
+
+        path = self._path_for(relative_path)
+        try:
+            return path.open("rb")
+        except FileNotFoundError as error:
+            raise StoragePathError("private storage object is unavailable") from error
+
+    def iter_open_file(self, handle: BinaryIO, *, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
+        """Yield an already-validated private handle and always close it."""
+
+        if chunk_size < 1:
+            handle.close()
+            raise ValueError("chunk_size must be positive")
+        with handle:
+            yield from iter(lambda: handle.read(chunk_size), b"")
+
+    def iter_bytes(self, relative_path: str, *, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
+        """Read a private object in bounded chunks for authenticated downloads."""
+
+        yield from self.iter_open_file(
+            self.open_for_stream(relative_path),
+            chunk_size=chunk_size,
+        )
 
     def write_partition(
         self,

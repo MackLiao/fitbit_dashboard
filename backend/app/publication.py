@@ -98,6 +98,16 @@ class CanonicalSleepSelection:
     conflict: bool
 
 
+@dataclass(frozen=True)
+class CanonicalSleepIndex:
+    """Canonical sleep metadata for availability queries without loading stages."""
+
+    participant_id: uuid.UUID
+    session_revision_id: uuid.UUID
+    end_local_date: date
+    provenance: ProvenanceKind
+
+
 def select_current_dataset(
     db: OrmSession, participant_id: uuid.UUID, metric: PartitionMetric, local_date: date
 ) -> CurrentDatasetSelection | None:
@@ -1383,32 +1393,48 @@ def select_current_sleep_sessions(
     server-derived input lineage for charting and later exports.
     """
 
-    day_rows = list(
-        db.scalars(
-            select(SleepSessionRevision)
-            .execution_options(populate_existing=True)
-            .join(
-                CurrentSleepSession,
-                CurrentSleepSession.session_revision_id == SleepSessionRevision.id,
-            )
-            .options(selectinload(SleepSessionRevision.stages))
-            .where(
-                CurrentSleepSession.participant_id == participant_id,
-                SleepSessionRevision.end_local_date == local_day,
-            )
-            .order_by(
-                SleepSessionRevision.start_time_utc,
-                SleepSessionRevision.end_time_utc,
-                SleepSessionRevision.id,
-            )
-        )
-    )
-    if not day_rows:
+    return select_current_sleep_sessions_range(db, participant_id, local_day, local_day)
+
+
+def select_current_sleep_session_index_range(
+    db: OrmSession,
+    participant_ids: Sequence[uuid.UUID],
+    start_local_date: date,
+    end_local_date: date,
+    *,
+    limit: int = 50_000,
+) -> list[CanonicalSleepIndex]:
+    """Read canonical sleep-date metadata for a bounded cohort without stages.
+
+    Current source revisions sharing one physical interval are fetched together,
+    then use the same canonical ordering as the detailed selector.  This avoids
+    a participant/day loop and preserves cross-offset reconciliation while
+    keeping availability reads independent of stage payload size.
+    """
+
+    if end_local_date < start_local_date:
+        raise ValueError("end_local_date must not precede start_local_date")
+    if not participant_ids:
         return []
-    exact_intervals = {(row.start_time_utc, row.end_time_utc) for row in day_rows}
-    # A source can describe the same UTC sleep session with a different end
-    # offset/local date.  Load those exact peers before canonicalizing so the
-    # session appears only on the deterministic canonical revision's end date.
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    target_intervals = (
+        select(
+            CurrentSleepSession.participant_id.label("participant_id"),
+            SleepSessionRevision.start_time_utc.label("start_time_utc"),
+            SleepSessionRevision.end_time_utc.label("end_time_utc"),
+        )
+        .join(
+            SleepSessionRevision,
+            SleepSessionRevision.id == CurrentSleepSession.session_revision_id,
+        )
+        .where(
+            CurrentSleepSession.participant_id.in_(participant_ids),
+            SleepSessionRevision.end_local_date.between(start_local_date, end_local_date),
+        )
+        .distinct()
+        .cte("selected_sleep_index_intervals")
+    )
     rows = list(
         db.scalars(
             select(SleepSessionRevision)
@@ -1417,14 +1443,123 @@ def select_current_sleep_sessions(
                 CurrentSleepSession,
                 CurrentSleepSession.session_revision_id == SleepSessionRevision.id,
             )
-            .options(selectinload(SleepSessionRevision.stages))
-            .where(
-                CurrentSleepSession.participant_id == participant_id,
-                tuple_(
-                    SleepSessionRevision.start_time_utc,
-                    SleepSessionRevision.end_time_utc,
-                ).in_(sorted(exact_intervals)),
+            .join(
+                target_intervals,
+                (CurrentSleepSession.participant_id == target_intervals.c.participant_id)
+                & (SleepSessionRevision.start_time_utc == target_intervals.c.start_time_utc)
+                & (SleepSessionRevision.end_time_utc == target_intervals.c.end_time_utc),
             )
+            .where(CurrentSleepSession.participant_id.in_(participant_ids))
+            .order_by(
+                CurrentSleepSession.participant_id,
+                SleepSessionRevision.start_time_utc,
+                SleepSessionRevision.end_time_utc,
+                SleepSessionRevision.id,
+            )
+            .limit(limit + 1)
+        )
+    )
+    if len(rows) > limit:
+        raise PublicationValidationError("too many current sleep sessions in the selected range")
+    grouped: dict[tuple[uuid.UUID, datetime, datetime], list[SleepSessionRevision]] = {}
+    for row in rows:
+        grouped.setdefault((row.participant_id, row.start_time_utc, row.end_time_utc), []).append(
+            row
+        )
+    result: list[CanonicalSleepIndex] = []
+    for _, revisions in sorted(grouped.items()):
+        chosen = min(revisions, key=_sleep_revision_sort_key)
+        if not start_local_date <= chosen.end_local_date <= end_local_date:
+            continue
+        result.append(
+            CanonicalSleepIndex(
+                participant_id=chosen.participant_id,
+                session_revision_id=chosen.id,
+                end_local_date=chosen.end_local_date,
+                provenance=chosen.provenance,
+            )
+        )
+    return result
+
+
+def select_current_sleep_sessions_range(
+    db: OrmSession,
+    participant_id: uuid.UUID,
+    start_local_date: date,
+    end_local_date: date,
+    *,
+    limit: int = 10_000,
+    stage_limit: int = 100_000,
+) -> list[CanonicalSleepSelection]:
+    """Select canonical current sleep sessions over a local-date interval in bulk.
+
+    One CTE identifies intervals whose source revision appears in the selected
+    end-date range.  The enclosing query then brings in all current exact peers
+    before canonicalization, preserving the cross-offset reconciliation rule
+    without issuing a query for every participant/day.
+    """
+
+    if end_local_date < start_local_date:
+        raise ValueError("end_local_date must not precede start_local_date")
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    if stage_limit < 0:
+        raise ValueError("stage_limit must be non-negative")
+    target_intervals = (
+        select(
+            SleepSessionRevision.start_time_utc.label("start_time_utc"),
+            SleepSessionRevision.end_time_utc.label("end_time_utc"),
+        )
+        .join(
+            CurrentSleepSession,
+            CurrentSleepSession.session_revision_id == SleepSessionRevision.id,
+        )
+        .where(
+            CurrentSleepSession.participant_id == participant_id,
+            SleepSessionRevision.end_local_date.between(start_local_date, end_local_date),
+        )
+        .distinct()
+        .cte("selected_sleep_intervals")
+    )
+    revision_ids = list(
+        db.scalars(
+            select(SleepSessionRevision.id)
+            .execution_options(populate_existing=True)
+            .join(
+                CurrentSleepSession,
+                CurrentSleepSession.session_revision_id == SleepSessionRevision.id,
+            )
+            .join(
+                target_intervals,
+                (SleepSessionRevision.start_time_utc == target_intervals.c.start_time_utc)
+                & (SleepSessionRevision.end_time_utc == target_intervals.c.end_time_utc),
+            )
+            .where(CurrentSleepSession.participant_id == participant_id)
+            .order_by(
+                SleepSessionRevision.start_time_utc,
+                SleepSessionRevision.end_time_utc,
+                SleepSessionRevision.id,
+            )
+            .limit(limit + 1)
+        )
+    )
+    if len(revision_ids) > limit:
+        raise PublicationValidationError("too many current sleep sessions in the selected range")
+    if not revision_ids:
+        return []
+    stage_count = db.scalar(
+        select(func.count(SleepStageRevision.id)).where(
+            SleepStageRevision.session_revision_id.in_(revision_ids)
+        )
+    )
+    if stage_count is not None and stage_count > stage_limit:
+        raise PublicationValidationError("too many current sleep stages in the selected range")
+    rows = list(
+        db.scalars(
+            select(SleepSessionRevision)
+            .execution_options(populate_existing=True)
+            .where(SleepSessionRevision.id.in_(revision_ids))
+            .options(selectinload(SleepSessionRevision.stages))
             .order_by(
                 SleepSessionRevision.start_time_utc,
                 SleepSessionRevision.end_time_utc,
@@ -1439,7 +1574,7 @@ def select_current_sleep_sessions(
     for key in sorted(grouped):
         revisions = grouped[key]
         chosen = min(revisions, key=_sleep_revision_sort_key)
-        if chosen.end_local_date != local_day:
+        if not start_local_date <= chosen.end_local_date <= end_local_date:
             continue
         lineage = _canonical_input_lineage(
             input_item

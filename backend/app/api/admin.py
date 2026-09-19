@@ -10,11 +10,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 
 from app.api.dependencies import AuthContext, require_admin_read, require_admin_write
+from app.api.exports import export_receipt
 from app.api.job_receipts import job_receipt
 from app.db import DatabaseSession
+from app.exports import requeue_export_for_admin
 from app.jobs import requeue_job_for_admin
 from app.models import (
     AuditEvent,
+    ExportJob,
     IngestionJob,
     Invitation,
     Membership,
@@ -30,6 +33,7 @@ from app.schemas import (
     AdminUserUpdateRequest,
     AuditEventResponse,
     CreatedInvitationResponse,
+    ExportReceipt,
     InvitationCreateRequest,
     InvitationResponse,
     JobReceipt,
@@ -106,6 +110,48 @@ def retry_job(
         details={"kind": job.kind.value},
     )
     return job_receipt(job)
+
+
+@router.get("/exports", response_model=list[ExportReceipt])
+def list_exports(
+    db: DatabaseSession, _: AuthContext = Depends(require_admin_read)
+) -> list[ExportReceipt]:
+    """Inspect operational export receipts without artifact paths or health data."""
+
+    jobs = db.scalars(select(ExportJob).order_by(ExportJob.created_at.desc(), ExportJob.id.desc()))
+    return [export_receipt(job) for job in jobs]
+
+
+@router.post(
+    "/exports/{export_id}/retry", response_model=ExportReceipt, status_code=status.HTTP_202_ACCEPTED
+)
+def retry_export(
+    export_id: uuid.UUID,
+    db: DatabaseSession,
+    auth: AuthContext = Depends(require_admin_write),
+) -> ExportReceipt:
+    job = db.scalar(
+        select(ExportJob)
+        .execution_options(populate_existing=True)
+        .where(ExportJob.id == export_id)
+        .with_for_update()
+    )
+    if job is None:
+        raise _not_found("Export")
+    try:
+        requeue_export_for_admin(db, job)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    record_audit(
+        db,
+        event_type="export.retried",
+        target_type="export_job",
+        target_id=job.id,
+        actor_user_id=auth.user.id,
+        study_id=job.study_id,
+        details={"resolution": job.resolution.value, "participant_count": job.participant_count},
+    )
+    return export_receipt(job)
 
 
 @router.get("/studies", response_model=list[StudyResponse])

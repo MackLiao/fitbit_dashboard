@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.access import AccessDenied
-from app.api import admin, auth, contributions, health, invitations, patient
+from app.api import admin, auth, contributions, exports, health, invitations, patient, research
 from app.config import Settings, get_settings
 from app.db import create_database_engine, create_session_factory
 
@@ -149,6 +149,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin.router)
     app.include_router(patient.router)
     app.include_router(contributions.router)
+    app.include_router(research.router)
+    app.include_router(exports.router)
     return app
 
 

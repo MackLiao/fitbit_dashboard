@@ -147,6 +147,21 @@ def test_schema_url_preserves_test_database_credentials() -> None:
     assert parsed.query["options"] == "-csearch_path=private_schema"
 
 
+def test_alembic_metadata_check_matches_the_migrated_schema(app, monkeypatch) -> None:
+    """Keep model indexes synchronized with the schema authored by migrations."""
+
+    from alembic.config import Config
+
+    from alembic import command
+
+    from .conftest import BACKEND_ROOT
+
+    monkeypatch.setenv("DATABASE_URL", app.state.settings.database_url)
+    config = Config(str(BACKEND_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    command.check(config)
+
+
 def test_health_is_available_without_authentication(client) -> None:
     response = client.get("/api/health")
     assert response.status_code == 200
@@ -1155,12 +1170,22 @@ def test_explicit_demo_bootstrap_is_idempotent_and_refuses_non_demo_mode(app) ->
         cookie_secure=False,
         demo_mode=True,
     )
-    bootstrap_demo(demo_settings, password="fieldwork-demo-only")
-    bootstrap_demo(demo_settings, password="fieldwork-demo-only")
+    bootstrap_demo(
+        demo_settings,
+        password="fieldwork-demo-only",
+        participant_count=2,
+        raw_participant_count=0,
+    )
+    bootstrap_demo(
+        demo_settings,
+        password="fieldwork-demo-only",
+        participant_count=2,
+        raw_participant_count=0,
+    )
 
     with app.state.session_factory() as session:
         assert session.scalar(select(Study).where(Study.code == "DEMO")) is not None
-        assert len(list(session.scalars(select(User)))) == 3
+        assert len(list(session.scalars(select(User)))) == 6
         assert (
             session.scalar(select(Membership).where(Membership.role == MembershipRole.ADMIN))
             is not None

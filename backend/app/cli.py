@@ -9,29 +9,18 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
-from app.config import DEMO_CONSENT_DOCUMENT_VERSION, Settings, get_settings
+from app.config import Settings, get_settings
 from app.db import create_database_engine, create_session_factory
+from app.demo import DEMO_PASSWORD, DemoSeedReport, seed_demo
 from app.ingestion import build_sample_archive
 from app.models import (
-    ConsentRecord,
-    ConsentStatus,
-    Enrollment,
-    EnrollmentStatus,
     Membership,
     MembershipRole,
-    Participant,
     Study,
     User,
 )
 from app.security import hash_password, normalize_email, record_audit
 from app.worker import run_worker_drain, run_worker_loop, run_worker_once
-
-DEMO_PASSWORD = "fieldwork-demo-only"
-DEMO_USERS = {
-    "admin": "admin@example.test",
-    "researcher": "researcher@example.test",
-    "patient": "patient@example.test",
-}
 
 
 def _ensure_user(db: OrmSession, *, email: str, password: str) -> User:
@@ -83,79 +72,23 @@ def bootstrap_admin(settings: Settings, *, email: str, password: str) -> None:
         engine.dispose()
 
 
-def bootstrap_demo(settings: Settings, *, password: str = DEMO_PASSWORD) -> None:
-    """Create a small synthetic-only demo safely and idempotently in explicit demo mode."""
+def bootstrap_demo(
+    settings: Settings,
+    *,
+    password: str = DEMO_PASSWORD,
+    participant_count: int = 100,
+    raw_participant_count: int = 5,
+    raw_window_days: int = 7,
+) -> DemoSeedReport:
+    """Run the explicit fixed synthetic seed; the CLI keeps its full-scale defaults."""
 
-    if settings.app_env == "production" or not settings.demo_mode:
-        raise ValueError(
-            "DEMO_MODE=true in a non-production environment is required for demo bootstrap."
-        )
-
-    engine = create_database_engine(settings)
-    session_factory = create_session_factory(engine)
-    try:
-        with session_factory() as db:
-            study = db.scalar(select(Study).where(Study.code == "DEMO"))
-            if study is None:
-                study = Study(code="DEMO", name="Fieldwork Demonstration Study", is_active=True)
-                db.add(study)
-                db.flush()
-
-            admin = _ensure_user(db, email=DEMO_USERS["admin"], password=password)
-            researcher = _ensure_user(db, email=DEMO_USERS["researcher"], password=password)
-            patient = _ensure_user(db, email=DEMO_USERS["patient"], password=password)
-            _ensure_membership(db, user=admin, role=MembershipRole.ADMIN, study=None)
-            _ensure_membership(db, user=researcher, role=MembershipRole.RESEARCHER, study=study)
-
-            participant = db.scalar(select(Participant).where(Participant.user_id == patient.id))
-            if participant is None:
-                participant = Participant(user_id=patient.id, participant_code="P-DEMO-001")
-                db.add(participant)
-                db.flush()
-            enrollment = db.scalar(
-                select(Enrollment).where(
-                    Enrollment.participant_id == participant.id,
-                    Enrollment.study_id == study.id,
-                )
-            )
-            if enrollment is None:
-                enrollment = Enrollment(
-                    participant_id=participant.id,
-                    study_id=study.id,
-                    status=EnrollmentStatus.ACTIVE,
-                    is_eligible=True,
-                    sharing_enabled=True,
-                )
-                db.add(enrollment)
-                db.flush()
-            latest_consent = db.scalar(
-                select(ConsentRecord)
-                .where(ConsentRecord.enrollment_id == enrollment.id)
-                .order_by(ConsentRecord.revision.desc())
-                .limit(1)
-            )
-            if latest_consent is None:
-                db.add(
-                    ConsentRecord(
-                        enrollment_id=enrollment.id,
-                        revision=1,
-                        document_version=DEMO_CONSENT_DOCUMENT_VERSION,
-                        status=ConsentStatus.GRANTED,
-                        recorded_by_user_id=patient.id,
-                    )
-                )
-            record_audit(
-                db,
-                event_type="demo.bootstrap",
-                target_type="study",
-                target_id=study.id,
-                actor_user_id=admin.id,
-                study_id=study.id,
-                details={"synthetic": True},
-            )
-            db.commit()
-    finally:
-        engine.dispose()
+    return seed_demo(
+        settings,
+        password=password,
+        participant_count=participant_count,
+        raw_participant_count=raw_participant_count,
+        raw_window_days=raw_window_days,
+    )
 
 
 def generate_sample_archive(settings: Settings, *, output: Path, seed: str = "sample") -> None:
@@ -176,7 +109,7 @@ def _parser() -> argparse.ArgumentParser:
     admin.add_argument("--email", required=True)
     admin.add_argument("--password", required=True)
     demo = commands.add_parser(
-        "demo-bootstrap", help="Create synthetic demonstration accounts and one study"
+        "demo-bootstrap", help="Create the fixed 100-participant synthetic demonstration"
     )
     demo.add_argument("--password", default=DEMO_PASSWORD)
     worker = commands.add_parser("worker", help="Run the separate durable ingestion worker")
@@ -210,8 +143,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         bootstrap_admin(settings, email=args.email, password=args.password)
         print("Administrator bootstrap completed.")
     elif args.command == "demo-bootstrap":
-        bootstrap_demo(settings, password=args.password)
-        print("Synthetic demo bootstrap completed. No production data or credentials were created.")
+        report = bootstrap_demo(settings, password=args.password)
+        print(
+            "Synthetic demo bootstrap completed: "
+            f"{report.primary_participants} primary participants, "
+            f"{report.daily_summary_rows_seeded} new daily summaries, and "
+            f"{report.raw_windows_seeded} raw windows. "
+            "No production data or credentials were created."
+        )
     elif args.command == "generate-sample-archive":
         generate_sample_archive(settings, output=args.output, seed=args.seed)
         print(f"Synthetic sample archive written to {args.output}.")

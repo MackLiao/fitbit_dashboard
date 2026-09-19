@@ -242,3 +242,137 @@ pretending a mock source is live.
 The sleep fallback follows the [Google Health v4 sleep summary
 reference](https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#Sleep.SleepSummary): classic summaries count ASLEEP time, and staged
 summaries count LIGHT, REM, and DEEP time.
+
+## Research queries and patient data reads
+
+All health-data responses and export downloads use `Cache-Control: no-store`.
+Researcher reads begin by authorizing the explicitly selected active study; an
+admin role, a patient relationship, membership in a different study, or a
+known participant UUID cannot substitute for that relationship. The selected
+participant must have active, eligible enrollment, sharing enabled, and a
+latest granted consent in that same study. Researcher payloads contain only
+participant codes and opaque revision IDs. They never contain names, emails,
+provider account/device identifiers, archive labels, source logical keys, or
+private paths.
+
+Research data routes are under `/api/research`:
+
+```text
+GET /studies
+GET /studies/{study_id}/participants
+GET /studies/{study_id}/cohort-available-range
+GET /studies/{study_id}/cohort-coverage
+GET /studies/{study_id}/cohort-date-coverage
+GET /studies/{study_id}/comparison
+GET /studies/{study_id}/participants/{participant_id}/available-range
+GET /studies/{study_id}/participants/{participant_id}/daily
+GET /studies/{study_id}/participants/{participant_id}/coverage
+GET /studies/{study_id}/participants/{participant_id}/detail-dates
+GET /studies/{study_id}/participants/{participant_id}/intraday/steps
+GET /studies/{study_id}/participants/{participant_id}/intraday/heart-rate
+GET /studies/{study_id}/participants/{participant_id}/sleep
+```
+
+`cohort-coverage`, `cohort-date-coverage`, and `comparison` accept a selected
+cohort of at most 100 participant UUIDs and authorize the entire selection in
+one study-scoped operation. `cohort-available-range` accepts an optional
+selection of at most 100; without one it reports the active authorized cohort
+range, bounded to 100 participants. `cohort-date-coverage` returns actual
+per-day, per-metric availability cells so a client can render gaps and
+daily-only versus stored-detail history. Its response is capped at 50,000
+cells; clients request shorter date windows or period buckets when needed.
+
+The patient equivalents live under `/api/patient/data/{daily,coverage,
+date-coverage,available-range,comparison,detail-dates,intraday/steps,
+intraday/heart-rate,sleep}` and are constrained to the authenticated
+participant. Patient self-data stays readable after study withdrawal; it does
+not grant researcher access.
+
+Daily and detail-date ranges are inclusive local calendar dates and are capped
+at 1,096 days. Detail dates are index metadata and do not read Parquet. Raw
+sleep availability comes from canonical session indexes without loading every
+stage; raw sleep session counts are nullable when there is no stored sleep
+detail, so unknown is not rewritten as zero. Intraday routes read one current
+canonical partition and return at most 10,000 plotting points. When a stored
+partition exceeds that point limit, the response gives a server-side bounded
+aggregation, original observation count, provenance, and aggregation label;
+exports still contain every stored row.
+
+Daily rows use date-only values. Intraday and sleep rows use UTC instants plus
+their originally observed offsets. Each response supplies units, time basis,
+availability meaning, aggregation, provenance or synthetic status, and a
+missing-value convention. A missing date or null is not interpolated; a
+recorded zero is a value. Coverage means stored current records rather than
+wear, adherence, or clinical assessment. Comparison rows expose both
+`available_days` (records) and `value_days` (non-null values used in the
+calculation). A reported heart-rate mean is an unweighted mean of daily
+observed means and is never resting heart rate. Pending sleep duration and an
+unknown session count remain null.
+
+## Durable cohort exports
+
+Researchers create, list, inspect, and download exports at
+`/api/research/studies/{study_id}/exports` and
+`/api/research/exports/{export_id}`. Creation validates the requesting
+researcher and every selected participant. A separate durable `ExportJob`
+queue has PostgreSQL leases, attempts, claim tokens, retry-safe failure state,
+and unique private artifact paths for each attempt. The normal worker fairly
+chooses due ingestion and export work; exports do not use a fake patient-owned
+ingestion job. Admins may inspect safe export receipts and retry final jobs at
+`/api/admin/exports`, without seeing artifact paths or health rows.
+
+Generation captures daily-summary revisions, canonical current partitions,
+and canonical plus contributing immutable sleep revisions in one
+repeatable-read transaction before any export query. `snapshot_at` marks even
+an intentionally empty snapshot. Authorization is checked again while the
+worker captures inputs, before publication, and before download. If any one
+selected participant loses the required sharing/consent/study relationship,
+the whole job fails; it is never silently reduced. A completed ZIP remains
+bound to its captured immutable inputs after later imports.
+
+Daily exports allow up to 100 participants and 1,096 days. Detail exports
+allow up to 100 participants and 366 days, with 10,000 partitions, 1,000,000
+combined stored rows, 20,000 sleep sessions, and 250,000 sleep stages. Limits
+produce a failed receipt rather than a partial downloadable ZIP. CSV members
+use standard quoting and neutralize formula-leading textual fields. Predictable
+members include `daily.csv`, `input-inventory.csv`, and, for detail requests,
+`steps.csv`, `heart-rate.csv`, `sleep-sessions.csv`, and `sleep-stages.csv`.
+
+`manifest.json` records schema/calculation versions, export and generation
+time, study and participant codes, dates, measures, resolution, units,
+aggregation/weighting, time and offset rules, missing conventions, warnings,
+provider categories, and actual synthetic-status categories. It identifies
+the inventory CSV by filename, digest, and count rather than embedding a
+large in-memory revision array. The inventory records opaque immutable IDs,
+input digests, provenance, synthetic status, and row counts, making each
+output row traceable without disclosing source labels, keys, account IDs, or
+filesystem paths. The database stores the ZIP SHA-256 and byte size; the ZIP
+does not self-reference its own digest.
+
+## Fixed synthetic demonstration
+
+`fieldwork demo-bootstrap` is an explicit nonproduction operation. It requires
+`DEMO_MODE=true` and never runs at application startup. The fixed seed version
+is `fieldwork-demo-v1`, covering 1,096 inclusive calendar days from
+2023-03-09 through 2026-03-08, including the 2024 leap day. A fresh primary
+`DEMO` study has exactly 100 participants, including `P-DEMO-001` owned by
+`patient@example.test`; `admin@example.test`, `researcher@example.test`, and
+the patient use the password `fieldwork-demo-only`. The one
+`DEMO-SECONDARY` denial fixture is additional and is counted separately.
+
+The seed bulk-inserts deterministic daily steps, mean observed heart rate, and
+decimal minutes asleep summaries, including intentional absent days and
+recorded zeros. Daily-only rows have `demo_summary` provenance, no raw
+partition, and null raw observation counts. Five selected primary participants
+also receive seven recent stored raw windows through the normal parser,
+ingestion, and publication path. Each window plans 15-minute step intervals
+from 07:00 through 19:00 and five-minute HR samples across the same window,
+with deterministic gaps and zeros; it includes nightly canonical sleep and
+stages. These source-resolution windows replace their corresponding demo
+summaries atomically and do not represent continuous native-resolution history.
+
+Persistent seed markers make reruns idempotent. They preserve existing
+imports, deliberate pointer removals, enrollment/sharing/withdrawal decisions,
+and consent state rather than reactivating or overwriting them. No Google
+account, OAuth token, Google Takeout archive, or live collection integration
+is created by this seed.

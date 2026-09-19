@@ -81,6 +81,11 @@ class JobStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class ExportResolution(StrEnum):
+    DAILY = "daily"
+    DETAIL = "detail"
+
+
 class MetricName(StrEnum):
     STEPS = "steps"
     HEART_RATE = "heart_rate"
@@ -170,6 +175,14 @@ job_kind_enum = Enum(
 job_status_enum = Enum(
     JobStatus,
     name="job_status",
+    native_enum=False,
+    create_constraint=True,
+    length=20,
+    values_callable=lambda enum_type: [member.value for member in enum_type],
+)
+export_resolution_enum = Enum(
+    ExportResolution,
+    name="export_resolution",
     native_enum=False,
     create_constraint=True,
     length=20,
@@ -951,6 +964,12 @@ class SleepSessionRevision(Base):
         ),
         CheckConstraint("end_time_utc > start_time_utc", name="ck_sleep_session_positive_duration"),
         Index("ix_sleep_sessions_end_date", "participant_id", "end_local_date"),
+        Index(
+            "ix_sleep_sessions_interval",
+            "participant_id",
+            "start_time_utc",
+            "end_time_utc",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -1037,4 +1056,221 @@ class CurrentSleepSession(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class ExportJob(Base):
+    """A cohort-owned durable export request with no fake patient owner."""
+
+    __tablename__ = "export_jobs"
+    __table_args__ = (
+        CheckConstraint("participant_count > 0", name="ck_export_jobs_positive_participant_count"),
+        CheckConstraint(
+            "requested_end_date >= requested_start_date", name="ck_export_jobs_date_order"
+        ),
+        CheckConstraint("attempt_count >= 0", name="ck_export_jobs_nonnegative_attempts"),
+        CheckConstraint("max_attempts > 0", name="ck_export_jobs_positive_max_attempts"),
+        CheckConstraint(
+            "(status = 'running' AND claim_token IS NOT NULL AND lease_expires_at IS NOT NULL) OR "
+            "(status <> 'running' AND claim_token IS NULL)",
+            name="ck_export_jobs_lease_state",
+        ),
+        CheckConstraint(
+            "(artifact_relative_path IS NULL AND artifact_digest IS NULL "
+            "AND artifact_size_bytes IS NULL) "
+            "OR (artifact_relative_path IS NOT NULL AND artifact_digest IS NOT NULL "
+            "AND artifact_size_bytes IS NOT NULL)",
+            name="ck_export_jobs_artifact_state",
+        ),
+        CheckConstraint(
+            "artifact_relative_path IS NULL OR artifact_relative_path NOT LIKE '/%'",
+            name="ck_export_jobs_artifact_relative_path",
+        ),
+        Index("ix_export_jobs_claim", "status", "next_run_at", "created_at"),
+        Index("ix_export_jobs_requester", "requested_by_user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    study_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("studies.id", ondelete="RESTRICT"), nullable=False
+    )
+    requested_by_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    requested_start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    requested_end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    measures: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    resolution: Mapped[ExportResolution] = mapped_column(export_resolution_enum, nullable=False)
+    participant_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[JobStatus] = mapped_column(
+        job_status_enum, nullable=False, default=JobStatus.QUEUED, server_default=text("'queued'")
+    )
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default=text("3")
+    )
+    next_run_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_token: Mapped[str | None] = mapped_column(String(128), unique=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_code: Mapped[str | None] = mapped_column(String(100))
+    failure_detail: Mapped[str | None] = mapped_column(String(500))
+    snapshot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    artifact_relative_path: Mapped[str | None] = mapped_column(String(1024))
+    artifact_digest: Mapped[str | None] = mapped_column(String(64))
+    artifact_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    warnings: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    result_counts: Mapped[dict[str, int]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
+        server_default=func.now(),
+    )
+
+
+class ExportParticipant(Base):
+    """Stable selected cohort membership, independent of later access changes."""
+
+    __tablename__ = "export_participants"
+    __table_args__ = (
+        UniqueConstraint("export_job_id", "participant_id", name="uq_export_participants_scope"),
+        Index("ix_export_participants_job", "export_job_id", "participant_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    export_job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("export_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    participant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("participants.id", ondelete="RESTRICT"), nullable=False
+    )
+    participant_code: Mapped[str] = mapped_column(String(48), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class ExportAttempt(Base):
+    __tablename__ = "export_attempts"
+    __table_args__ = (
+        UniqueConstraint("export_job_id", "attempt_number", name="uq_export_attempts_job_number"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    export_job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("export_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    claim_token: Mapped[str] = mapped_column(String(128), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[str | None] = mapped_column(String(30))
+    failure_code: Mapped[str | None] = mapped_column(String(100))
+    checkpoint: Mapped[dict[str, int]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default=text("'{}'")
+    )
+
+
+class ExportInputRevision(Base):
+    """An immutable revision inventory captured before export file generation."""
+
+    __tablename__ = "export_input_revisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "export_job_id",
+            "participant_id",
+            "input_kind",
+            "immutable_id",
+            name="uq_export_input_revisions_scope",
+        ),
+        CheckConstraint("row_count >= 0", name="ck_export_input_revisions_nonnegative_rows"),
+        CheckConstraint(
+            "synthetic_status IN ('synthetic', 'non_synthetic', 'mixed')",
+            name="ck_export_input_revisions_synthetic_status",
+        ),
+        Index("ix_export_input_revisions_job", "export_job_id", "input_kind", "participant_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    export_job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("export_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    participant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("participants.id", ondelete="RESTRICT"), nullable=False
+    )
+    input_kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    metric: Mapped[str | None] = mapped_column(String(30))
+    local_date: Mapped[date | None] = mapped_column(Date)
+    immutable_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    input_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_provenance: Mapped[str] = mapped_column(String(30), nullable=False)
+    synthetic_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    row_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class DemoSeedMarker(Base):
+    """One durable decision per participant for the fixed nonproduction demo seed."""
+
+    __tablename__ = "demo_seed_markers"
+    __table_args__ = (
+        UniqueConstraint(
+            "participant_id",
+            "seed_version",
+            name="uq_demo_seed_markers_participant_version",
+        ),
+        CheckConstraint(
+            "daily_seed_state IN ('seeded', 'preserved_existing_data')",
+            name="ck_demo_seed_markers_daily_state",
+        ),
+        CheckConstraint(
+            "raw_seed_state IN ('pending', 'seeded', 'preserved_existing_data', "
+            "'skipped_ineligible')",
+            name="ck_demo_seed_markers_raw_state",
+        ),
+        Index("ix_demo_seed_markers_version", "seed_version", "participant_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    participant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("participants.id", ondelete="RESTRICT"), nullable=False
+    )
+    seed_version: Mapped[str] = mapped_column(String(50), nullable=False)
+    anchor_end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    daily_seed_state: Mapped[str] = mapped_column(String(30), nullable=False)
+    raw_seed_state: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="pending", server_default=text("'pending'")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
+        server_default=func.now(),
     )
