@@ -361,6 +361,10 @@ def sync_source_now(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Source connection is disconnected."
         )
+    source.last_error_code = None
+    source.next_sync_at = datetime.now(UTC) + timedelta(
+        minutes=request.app.state.settings.mock_sync_interval_minutes
+    )
     queued = db.scalar(
         select(IngestionJob)
         .where(

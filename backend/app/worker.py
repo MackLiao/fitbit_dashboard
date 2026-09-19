@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import sessionmaker
 
@@ -156,10 +156,12 @@ def schedule_due_mock_sources(
                     .where(
                         SourceConnection.provider == SourceProvider.MOCK,
                         SourceConnection.status == SourceConnectionStatus.ACTIVE,
-                        SourceConnection.next_sync_at.is_not(None),
-                        SourceConnection.next_sync_at <= scheduled_at,
+                        or_(
+                            SourceConnection.next_sync_at.is_(None),
+                            SourceConnection.next_sync_at <= scheduled_at,
+                        ),
                     )
-                    .order_by(SourceConnection.next_sync_at)
+                    .order_by(SourceConnection.next_sync_at.nullsfirst(), SourceConnection.id)
                     .limit(limit)
                 )
             )
@@ -176,9 +178,13 @@ def schedule_due_mock_sources(
                         .where(SourceConnection.id == connection_id)
                         .with_for_update(skip_locked=True)
                     )
-                    if source is not None:
+                    if source is not None and source.status == SourceConnectionStatus.ACTIVE:
                         source.last_error_code = "collection_not_authorized"
-                        source.next_sync_at = None
+                        # Keep active sources on a bounded authorization-recheck
+                        # cadence. A restored account, study, consent, or sharing
+                        # setting can then resume collection without a manual
+                        # reconnect, while a denied source never spins hot.
+                        source.next_sync_at = scheduled_at + interval
                     continue
                 source = db.scalar(
                     select(SourceConnection)
@@ -189,8 +195,7 @@ def schedule_due_mock_sources(
                 if (
                     source is None
                     or source.status != SourceConnectionStatus.ACTIVE
-                    or source.next_sync_at is None
-                    or source.next_sync_at > scheduled_at
+                    or (source.next_sync_at is not None and source.next_sync_at > scheduled_at)
                 ):
                     continue
                 already_queued = db.scalar(
@@ -203,6 +208,7 @@ def schedule_due_mock_sources(
                 if already_queued is None:
                     create_source_sync_job(db, source.participant_id, source.id)
                     scheduled += 1
+                source.last_error_code = None
                 source.next_sync_at = scheduled_at + interval
             db.commit()
         except Exception:

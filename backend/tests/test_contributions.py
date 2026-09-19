@@ -114,6 +114,38 @@ def test_demo_mock_connection_is_visible_as_mock_and_disconnect_cancels_future_s
         )
 
 
+def test_manual_mock_sync_rearms_an_active_unscheduled_connection(
+    demo_app, demo_client, tmp_path
+) -> None:
+    demo_app.state.settings.private_storage_root = tmp_path
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "MANUAL-REARM")
+        user = create_user(session, "manual-rearm@example.test")
+        participant, _ = create_participant(session, user, study, code="P-MANUAL-REARM")
+        session.commit()
+
+    headers = login(demo_client, "manual-rearm@example.test")
+    connected = demo_client.post("/api/patient/sources/mock/connect", headers=headers)
+    assert connected.status_code == 202
+    source_id = connected.json()["source"]["id"]
+    with demo_app.state.session_factory() as session:
+        source = session.get(SourceConnection, source_id)
+        assert source is not None
+        source.next_sync_at = None
+        source.last_error_code = "collection_not_authorized"
+        session.commit()
+
+    manual = demo_client.post(f"/api/patient/sources/{source_id}/sync", headers=headers)
+
+    assert manual.status_code == 202
+    with demo_app.state.session_factory() as session:
+        source = session.get(SourceConnection, source_id)
+        assert source is not None
+        assert source.status == SourceConnectionStatus.ACTIVE
+        assert source.next_sync_at is not None
+        assert source.last_error_code is None
+
+
 def test_upload_limit_is_rejected_before_an_oversized_multipart_request_is_accepted(
     demo_app, demo_client, tmp_path
 ) -> None:

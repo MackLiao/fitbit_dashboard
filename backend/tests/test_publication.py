@@ -780,6 +780,66 @@ def test_same_revision_conflict_keeps_winner_flags_and_input_lineage(
         assert revisions[1].summary == expected_sleep.summary
 
 
+@pytest.mark.parametrize(
+    ("metric", "factory", "value_name", "first_value"),
+    [
+        (PartitionMetric.STEPS, _step, "count", 33),
+        (PartitionMetric.HEART_RATE, _hr, "bpm", 31),
+    ],
+)
+def test_three_cross_source_conflicts_link_every_current_identity(
+    app, tmp_path, metric, factory, value_name, first_value
+) -> None:
+    """A later canonical winner must retain all previously collapsed source links."""
+
+    storage = PrivateStorage(tmp_path)
+    day = date(2026, 3, 8)
+    rows = tuple(
+        factory(
+            day,
+            source=f"three-source-{index}",
+            key=f"three-source-{metric.value}-{index}",
+            **{value_name: first_value + index},
+        )
+        for index in range(3)
+    )
+    with app.state.session_factory() as session:
+        study = create_study(session, f"THREE-SOURCE-{metric.value.upper()}")
+        user = create_user(session, f"three-source-{metric.value}@example.test")
+        participant, _ = create_participant(
+            session, user, study, code=f"P-THREE-SOURCE-{metric.value.upper()}"
+        )
+        claim = _claim(session, participant.id, storage, f"three-source-{metric.value}")
+        publish_contribution(
+            session,
+            storage,
+            claim,
+            _contribution(**{metric.value: rows}),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        selected = select_current_dataset(session, participant.id, metric, day)
+        assert selected is not None
+        identities = list(
+            session.scalars(
+                select(CurrentObservationIdentity).where(
+                    CurrentObservationIdentity.participant_id == participant.id,
+                    CurrentObservationIdentity.metric == metric,
+                )
+            )
+        )
+        assert len(identities) == 3
+        assert all(identity.partition_id == selected.partition.id for identity in identities)
+        if metric == PartitionMetric.STEPS:
+            canonical = storage.read_steps(selected.partition.relative_path)
+        else:
+            canonical = storage.read_heart_rate(selected.partition.relative_path)
+        assert len(canonical) == 1
+        assert len(canonical[0].lineage) == 3
+
+
 def test_cross_source_conflict_loser_is_indexed_before_its_winner_moves(app, tmp_path) -> None:
     storage = PrivateStorage(tmp_path)
     day = date(2026, 3, 8)

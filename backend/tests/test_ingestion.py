@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import stat
+import struct
 import zipfile
 
 import pytest
@@ -39,6 +40,25 @@ def _archive(
         for name, records in contents.items():
             archive.writestr(name, "\n".join(json.dumps(record) for record in records))
     return buffer.getvalue()
+
+
+def _corrupt_central_directory_crc(payload: bytes, member_name: str) -> bytes:
+    """Change one central-directory CRC without changing a member payload."""
+
+    archive = bytearray(payload)
+    offset = 0
+    while True:
+        offset = archive.index(b"PK\x01\x02", offset)
+        name_length = struct.unpack_from("<H", archive, offset + 28)[0]
+        extra_length = struct.unpack_from("<H", archive, offset + 30)[0]
+        comment_length = struct.unpack_from("<H", archive, offset + 32)[0]
+        name_start = offset + 46
+        name = bytes(archive[name_start : name_start + name_length]).decode("utf-8")
+        if name == member_name:
+            crc = struct.unpack_from("<I", archive, offset + 16)[0]
+            struct.pack_into("<I", archive, offset + 16, crc ^ 1)
+            return bytes(archive)
+        offset = name_start + name_length + extra_length + comment_length
 
 
 def _step(*, count: int = 0) -> dict:
@@ -199,6 +219,18 @@ def test_archive_parser_rejects_bool_count_and_unknown_format_without_echoing_pa
         archive.writestr("manifest.json", json.dumps({"format": "Google Takeout", "files": {}}))
     with pytest.raises(ArchiveFormatError, match="fitbit-research-export/v1"):
         parse_synthetic_archive(invalid.getvalue())
+
+
+@pytest.mark.parametrize("member_name", ["manifest.json", "steps.ndjson"])
+def test_archive_parser_reports_a_corrupt_member_without_zip_internals(member_name: str) -> None:
+    corrupted = _corrupt_central_directory_crc(_archive(steps=[_step()]), member_name)
+
+    with pytest.raises(
+        ArchiveFormatError, match=rf"{member_name}: archive member is corrupt or unreadable"
+    ) as error:
+        parse_synthetic_archive(corrupted)
+
+    assert "crc" not in str(error.value).lower()
 
 
 def test_archive_parser_distinguishes_pending_sleep_from_absent_stage_data() -> None:

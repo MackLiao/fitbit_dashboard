@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import io
 import json
+import struct
 import zipfile
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 
 from sqlalchemy import select
 
@@ -11,7 +13,10 @@ import app.worker as worker_module
 from app.ingestion import build_sample_archive
 from app.jobs import claim_next_job, create_import_job, create_source_sync_job
 from app.models import (
+    ConsentRecord,
+    ConsentStatus,
     ContributionKind,
+    Enrollment,
     IngestionJob,
     JobStatus,
     PartitionMetric,
@@ -19,6 +24,8 @@ from app.models import (
     SourceConnection,
     SourceConnectionStatus,
     SourceProvider,
+    Study,
+    User,
 )
 from app.publication import select_current_dataset
 from app.storage import PrivateStorage
@@ -350,7 +357,191 @@ def test_due_mock_scheduler_only_queues_live_authorized_sources(app) -> None:
             )
         )
         assert allowed is not None and allowed.next_sync_at == now + timedelta(hours=12)
-        assert denied is not None and denied.next_sync_at is None
+        assert denied is not None and denied.next_sync_at == now + timedelta(hours=12)
         assert denied.last_error_code == "collection_not_authorized"
         assert len(allowed_jobs) == 1 and allowed_jobs[0].status == JobStatus.QUEUED
         assert denied_jobs == []
+
+
+def test_due_mock_scheduler_rechecks_each_restored_collection_requirement(app) -> None:
+    """Active mock sources retry authorization on a bounded cadence after a denial."""
+
+    now = datetime.now(UTC)
+    interval = timedelta(hours=6)
+    records: list[tuple[str, UUID, UUID, UUID, UUID]] = []
+    with app.state.session_factory() as session:
+        for requirement in ("user", "study", "consent", "sharing"):
+            study = create_study(session, f"RECHECK-{requirement.upper()}")
+            user = create_user(session, f"recheck-{requirement}@example.test")
+            participant, enrollment = create_participant(
+                session, user, study, code=f"P-RECHECK-{requirement.upper()}"
+            )
+            source = SourceConnection(
+                participant_id=participant.id,
+                provider=SourceProvider.MOCK,
+                status=SourceConnectionStatus.ACTIVE,
+                next_sync_at=now,
+            )
+            session.add(source)
+            session.flush()
+            if requirement == "user":
+                user.is_active = False
+            elif requirement == "study":
+                study.is_active = False
+            elif requirement == "consent":
+                session.add(
+                    ConsentRecord(
+                        enrollment_id=enrollment.id,
+                        revision=2,
+                        document_version="demo-nonproduction-v1",
+                        status=ConsentStatus.WITHDRAWN,
+                    )
+                )
+            else:
+                enrollment.sharing_enabled = False
+            records.append((requirement, user.id, study.id, enrollment.id, source.id))
+        session.commit()
+
+    assert (
+        schedule_due_mock_sources(
+            app.state.session_factory, now=now, allow_mock=True, interval=interval
+        )
+        == 0
+    )
+    with app.state.session_factory() as session:
+        for _, _, _, _, source_id in records:
+            source = session.get(SourceConnection, source_id)
+            assert source is not None
+            assert source.next_sync_at == now + interval
+            assert source.last_error_code == "collection_not_authorized"
+    assert (
+        schedule_due_mock_sources(
+            app.state.session_factory,
+            now=now + timedelta(minutes=1),
+            allow_mock=True,
+            interval=interval,
+        )
+        == 0
+    )
+
+    with app.state.session_factory() as session:
+        for requirement, user_id, study_id, enrollment_id, _ in records:
+            if requirement == "user":
+                user = session.get(User, user_id)
+                assert user is not None
+                user.is_active = True
+            elif requirement == "study":
+                study = session.get(Study, study_id)
+                assert study is not None
+                study.is_active = True
+            elif requirement == "consent":
+                session.add(
+                    ConsentRecord(
+                        enrollment_id=enrollment_id,
+                        revision=3,
+                        document_version="demo-nonproduction-v1",
+                        status=ConsentStatus.GRANTED,
+                    )
+                )
+            else:
+                enrollment = session.get(Enrollment, enrollment_id)
+                assert enrollment is not None
+                enrollment.sharing_enabled = True
+        session.commit()
+
+    assert (
+        schedule_due_mock_sources(
+            app.state.session_factory, now=now + interval, allow_mock=True, interval=interval
+        )
+        == 4
+    )
+    with app.state.session_factory() as session:
+        for _, _, _, _, source_id in records:
+            source = session.get(SourceConnection, source_id)
+            assert source is not None
+            assert source.last_error_code is None
+            jobs = list(
+                session.scalars(
+                    select(IngestionJob).where(IngestionJob.source_connection_id == source_id)
+                )
+            )
+            assert len(jobs) == 1 and jobs[0].status == JobStatus.QUEUED
+
+
+def test_due_mock_scheduler_leaves_a_source_disconnected_during_auth_untouched(
+    app, monkeypatch
+) -> None:
+    """A fresh source lock wins over the stale due-candidate list."""
+
+    now = datetime.now(UTC)
+    with app.state.session_factory() as session:
+        study = create_study(session, "DISCONNECT-RACE")
+        user = create_user(session, "disconnect-race@example.test")
+        participant, _ = create_participant(
+            session, user, study, code="P-DISCONNECT-RACE", sharing=False
+        )
+        source = SourceConnection(
+            participant_id=participant.id,
+            provider=SourceProvider.MOCK,
+            status=SourceConnectionStatus.ACTIVE,
+            next_sync_at=now,
+        )
+        session.add(source)
+        session.flush()
+        source_id = source.id
+        session.commit()
+
+    original_authorize = worker_module.assert_collection_authorized
+
+    def disconnect_before_authorization(db, participant_id):
+        with app.state.session_factory() as concurrent:
+            current = concurrent.get(SourceConnection, source_id)
+            assert current is not None
+            current.status = SourceConnectionStatus.DISCONNECTED
+            current.disconnected_at = now
+            current.next_sync_at = None
+            current.last_error_code = "source_disconnected"
+            concurrent.commit()
+        return original_authorize(db, participant_id)
+
+    monkeypatch.setattr(
+        worker_module, "assert_collection_authorized", disconnect_before_authorization
+    )
+
+    assert (
+        schedule_due_mock_sources(
+            app.state.session_factory, now=now, allow_mock=True, interval=timedelta(hours=6)
+        )
+        == 0
+    )
+    with app.state.session_factory() as session:
+        source = session.get(SourceConnection, source_id)
+        assert source is not None
+        assert source.status == SourceConnectionStatus.DISCONNECTED
+        assert source.next_sync_at is None
+        assert source.last_error_code == "source_disconnected"
+
+
+def test_worker_marks_corrupt_zip_member_as_final_archive_error(app, tmp_path) -> None:
+    storage = PrivateStorage(tmp_path)
+    with app.state.session_factory() as session:
+        study = create_study(session, "CRC")
+        user = create_user(session, "crc@example.test")
+        participant, _ = create_participant(session, user, study, code="P-CRC")
+        archive = bytearray(build_sample_archive())
+        central_directory = archive.index(b"PK\x01\x02")
+        crc = struct.unpack_from("<I", archive, central_directory + 16)[0]
+        struct.pack_into("<I", archive, central_directory + 16, crc ^ 1)
+        job_id, claim = _queue_archive(session, participant.id, storage, bytes(archive))
+        session.commit()
+
+    result = process_claimed_job(app.state.session_factory, storage, claim, allow_mock=True)
+
+    assert result.status == JobStatus.FAILED
+    assert result.failure_code == "archive_invalid"
+    with app.state.session_factory() as session:
+        job = session.get(IngestionJob, job_id)
+        assert job is not None
+        assert job.status == JobStatus.FAILED
+        assert job.failure_code == "archive_invalid"
+        assert job.failure_detail == "manifest.json: archive member is corrupt or unreadable"

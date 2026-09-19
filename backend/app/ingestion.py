@@ -7,6 +7,7 @@ import io
 import json
 import stat
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import PurePosixPath
@@ -28,6 +29,14 @@ _FIXED_FILES = {
     "heart_rate": "heart-rate.ndjson",
     "sleep": "sleep.ndjson",
 }
+_ZIP_MEMBER_READ_ERRORS = (
+    EOFError,
+    NotImplementedError,
+    OSError,
+    RuntimeError,
+    zipfile.BadZipFile,
+    zlib.error,
+)
 
 
 class ArchiveFormatError(ValueError):
@@ -128,11 +137,14 @@ def _validate_zip(data: bytes, limits: ArchiveLimits) -> zipfile.ZipFile:
 
 
 def _read_member(archive: zipfile.ZipFile, name: str, limits: ArchiveLimits) -> bytes:
-    info = archive.getinfo(name)
-    if info.file_size > limits.max_member_bytes:
-        raise ArchiveFormatError(f"{name}: member exceeds the supported expansion limit")
-    with archive.open(info, "r") as member:
-        payload = member.read(limits.max_member_bytes + 1)
+    try:
+        info = archive.getinfo(name)
+        if info.file_size > limits.max_member_bytes:
+            raise ArchiveFormatError(f"{name}: member exceeds the supported expansion limit")
+        with archive.open(info, "r") as member:
+            payload = member.read(limits.max_member_bytes + 1)
+    except _ZIP_MEMBER_READ_ERRORS as error:
+        raise ArchiveFormatError(f"{name}: archive member is corrupt or unreadable") from error
     if len(payload) > limits.max_member_bytes:
         raise ArchiveFormatError(f"{name}: member exceeds the supported expansion limit")
     return payload
@@ -398,27 +410,32 @@ def _parse_sleep(records: list[dict[str, Any]], source_label: str) -> tuple[Slee
 def _parse_ndjson(
     archive: zipfile.ZipFile, name: str, limits: ArchiveLimits, total_records: list[int]
 ) -> list[dict[str, Any]]:
-    info = archive.getinfo(name)
     records: list[dict[str, Any]] = []
-    with archive.open(info, "r") as member:
-        line_number = 0
-        while True:
-            line = member.readline(limits.max_line_bytes + 1)
-            if not line:
-                break
-            line_number += 1
-            if len(line) > limits.max_line_bytes:
-                raise _error(name, line_number, "line exceeds the supported size")
-            if not line.strip():
-                raise _error(name, line_number, "empty lines are not supported")
-            records.append(
-                _require_object(
-                    _json_loads(line, member=name, line=line_number), member=name, line=line_number
+    try:
+        info = archive.getinfo(name)
+        with archive.open(info, "r") as member:
+            line_number = 0
+            while True:
+                line = member.readline(limits.max_line_bytes + 1)
+                if not line:
+                    break
+                line_number += 1
+                if len(line) > limits.max_line_bytes:
+                    raise _error(name, line_number, "line exceeds the supported size")
+                if not line.strip():
+                    raise _error(name, line_number, "empty lines are not supported")
+                records.append(
+                    _require_object(
+                        _json_loads(line, member=name, line=line_number),
+                        member=name,
+                        line=line_number,
+                    )
                 )
-            )
-            total_records[0] += 1
-            if total_records[0] > limits.max_records:
-                raise ArchiveFormatError("archive exceeds the supported record limit")
+                total_records[0] += 1
+                if total_records[0] > limits.max_records:
+                    raise ArchiveFormatError("archive exceeds the supported record limit")
+    except _ZIP_MEMBER_READ_ERRORS as error:
+        raise ArchiveFormatError(f"{name}: archive member is corrupt or unreadable") from error
     return records
 
 

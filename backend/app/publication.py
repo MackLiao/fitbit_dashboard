@@ -633,6 +633,7 @@ def _select_metric_candidates(
             winner,
             _source_reference(loser),
             conflict=True,
+            additional_lineage=loser.lineage,
             additional_input_lineage=loser.input_lineage,
             additional_quality_flags=loser.quality_flags,
         )
@@ -661,6 +662,7 @@ def _select_metric_candidates(
                         existing_row,
                         _source_reference(candidate),
                         conflict=True,
+                        additional_lineage=candidate.lineage,
                         additional_input_lineage=candidate.input_lineage,
                         additional_quality_flags=candidate.quality_flags,
                     )
@@ -679,6 +681,7 @@ def _select_metric_candidates(
                 winner,
                 _source_reference(loser),
                 conflict=True,
+                additional_lineage=loser.lineage,
                 additional_input_lineage=loser.input_lineage,
                 additional_quality_flags=loser.quality_flags,
             )
@@ -785,6 +788,7 @@ def _resolve_step_overlaps(rows: list[StepInterval]) -> tuple[list[StepInterval]
                 winner,
                 _source_reference(loser),
                 conflict=False,
+                additional_lineage=loser.lineage,
                 additional_input_lineage=loser.input_lineage,
                 additional_quality_flags=loser.quality_flags,
             )
@@ -796,6 +800,7 @@ def _resolve_step_overlaps(rows: list[StepInterval]) -> tuple[list[StepInterval]
                 winner,
                 _source_reference(loser),
                 conflict=True,
+                additional_lineage=loser.lineage,
                 additional_input_lineage=loser.input_lineage,
                 additional_quality_flags=loser.quality_flags,
             )
@@ -829,6 +834,7 @@ def _resolve_heart_rate_collisions(
             winner,
             _source_reference(loser),
             conflict=not equivalent,
+            additional_lineage=loser.lineage,
             additional_input_lineage=loser.input_lineage,
             additional_quality_flags=loser.quality_flags,
         )
@@ -1763,10 +1769,11 @@ def _with_lineage(
     additional: str,
     *,
     conflict: bool,
+    additional_lineage: Iterable[str] = (),
     additional_input_lineage: InputLineage = (),
     additional_quality_flags: int = 0,
 ) -> StepInterval | HeartRateSample:
-    lineage = tuple(sorted({*row.lineage, _source_reference(row), additional}))
+    lineage = tuple(sorted({*row.lineage, _source_reference(row), additional, *additional_lineage}))
     quality_flags = (
         row.quality_flags | additional_quality_flags | (QUALITY_CONFLICT if conflict else 0)
     )
