@@ -107,7 +107,9 @@ metadata, not an impossible self-referential manifest digest.
 
 Daily exports may contain clearly labeled synthetic summary history. Detail
 exports contain only stored observations; never fabricate raw rows to fill that
-history. Select sleep by end-local date while retaining stage intervals that
+history. Read original stored observations for detail exports rather than
+reusing downsampled plotting responses; enforce export limits independently.
+Select sleep by end-local date while retaining stage intervals that
 begin on an earlier date. Empty or limited selections must produce meaningful
 warnings or actionable failures, not invented all-zero files or downloadable
 partial archives.
