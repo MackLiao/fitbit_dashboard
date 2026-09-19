@@ -68,3 +68,47 @@ synthetic format to stored/deflated members and handles JSON nesting overflow.
 Quality review approved `a852ba0` after independently running 97 backend tests
 and six reviewer/parent regressions. Stage 2 specification and quality gates are
 complete. Later stages must preserve these publication and query boundaries.
+
+## Stage 3: research, reproducible exports, and the full demonstration
+
+Initial implementation `1efeccb` passed 120 backend tests. Independent specification
+review identified synthetic uploads being labeled non-synthetic, omitted raw source
+digests in export inventories, missing comparison interpretation metadata, and
+formatting failures in the new migrations.
+
+Correction `fa70da3` passed 125 tests and whole-backend lint/format checks. It records
+verified synthetic classification independently of acquisition method, freezes
+identity-safe raw source lineage with export inputs, and adds comparison/sleep
+metadata. The reviewer independently confirmed the original defects were fixed,
+then reproduced a new comparison race: a concurrent import could change current
+pointers between the value calculation and metadata lookup, causing an error or
+attaching new provenance to old values.
+
+Correction `b4b8b4` captures exact immutable summary revision IDs in the same
+statement as the aggregate values, then resolves metadata from those revisions in
+bounded batches. Moved-date and same-date concurrent publication regressions pass.
+The implementer ran 127 backend tests; specification review approved after fresh
+query/API tests and both independent reproductions, plus full lint/format/lock
+checks.
+
+The fresh quality reviewer independently ran all 127 tests and clean lint,
+formatting, and lock checks, then reproduced two additional defects. A complete
+sleep-stage sequence without an optional source summary produced a known daily
+duration but null duration in session queries and exports. Cross-queue selection
+also used creation time while claiming used due time, breaking the intended
+ordering when retries were present. Correction `cb9061b` makes all sleep paths use the canonical duration calculation
+and explicitly prioritizes eligible jobs by `(created_at, id)` in both queues;
+due time and lease expiry control eligibility. The full backend suite passed 130
+tests in 57.55 seconds. Quality review approved after independently running 65
+relevant integration tests and all three original reviewer regressions, with
+whole-backend lint/format/lock/diff checks clean. Both Stage 3 review gates are
+complete.
+
+Parent verification separately exercised the running HTTP API, authorized scoped
+reads and download, no-store responses, and logout denial. After the source-lineage
+correction, the parent measured full 100-person/three-year daily and selected raw
+exports and independently verified ZIP/CSV digests, row counts, safe output fields,
+and all five contributing raw source digests/classifications. A maximum comparison
+returned 300 summaries over 327,243 daily records in about six seconds. Measured
+conditions and limitations belong to the benchmark report; no full native-history,
+container, live Google, or lab-server validation is implied.

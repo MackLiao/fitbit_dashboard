@@ -81,3 +81,46 @@ publication.
 
 The checked JSON report holds the exact row counts, durations, export IDs,
 artifact sizes/digests, migration runtime evidence, and cache-condition text.
+
+## Post-review export measurement
+
+At code revision `fa70da3d90b8f772f4ea93cae38388b7eb4310ee`, after migration
+`20260919_0008`, the main agent measured new exports against the existing seeded
+database. The new inventory includes frozen raw source digests and independent
+synthetic classification. The original seed and completed artifacts were preserved.
+
+| Request | Elapsed | ZIP bytes | CSV rows |
+| --- | ---: | ---: | --- |
+| 100 participants × 1,096 days, all daily measures | 39.994852 s | 31,448,776 | 327,243 daily and 327,243 inventory |
+| Five participants × seven days, all stored detail | 1.767777 s | 62,785 | 105 daily; 1,593 steps; 4,917 HR; 35 sleep sessions; 140 stages; 245 inventory |
+
+This was a new Python process against a previously seeded and queried PostgreSQL
+14 database. Other review tests could run concurrently on isolated schemas of the
+same cluster. There was no cache flush, no seed rerun, and no claim of cold-disk,
+lab-server, container, or full native-resolution performance. These are observed
+runs, not a controlled timing comparison with the earlier measurements.
+
+Independent verification streamed both ZIPs and confirmed artifact digest/size
+against DB metadata and the report, every CSV SHA-256 and parsed row count against
+the manifest/report, identity-safe headers, and no account email/private path in
+the manifests. Every frozen raw source digest/classification matched its database
+record; both exports contained the five contributing raw source digests. The
+original two artifacts were independently reverified after migration and remain
+unchanged.
+
+Evidence retained locally in ignored
+`backend/.local/benchmark/post-review-exports.json`. Full daily artifact SHA-256:
+`db0f59fa9281c7029708030f90cc9463d1b7860643d2c53ccbdf6e5e02d241c0`.
+Detail artifact SHA-256:
+`08153da114da2e46352a72a3726c080a23fe93116c7267e39c109f6b6ca9da94`.
+
+## Maximum comparison after the consistency fix
+
+At `b4b8b4592a18169e699dba9c8718394b7ba493c9`, a comparison across all 100 primary
+participants, all three measures, and 1,096 days returned 300 descriptive rows
+covering 327,243 daily source records in 6.031559 seconds. All outputs were correctly
+classified synthetic. macOS reported 193,871,872 bytes of peak resident memory for
+the entire fresh Python process, including imports and setup; this is not an
+isolated per-query allocation measurement. The database had already been seeded
+and queried. Evidence is retained in ignored
+`backend/.local/benchmark/post-review-comparison.json`.
