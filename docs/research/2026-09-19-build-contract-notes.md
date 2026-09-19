@@ -32,6 +32,8 @@ Admin landing: practical study table, people/access invitations with copyable lo
 
 Controls must work. Show inline validation and action-specific pending/error feedback, preserve selection during refresh, handle session expiration, and cancel stale async results when study/date changes. No chart interpolates across missing days. A phone view should prioritize contribution actions and stack panels; researcher wide tables may have a clearly bounded horizontal scroll region. Native form labels, heading order, keyboard operability, reduced motion, and useful chart summaries are required.
 
+Calendar dates returned by the API must render as those dates, without browser-time-zone conversion shifting them backward. Format date-only strings explicitly. Intraday charts must label their time basis (UTC is an acceptable first-release choice), keep chronological instants distinct across offset changes, and expose original offsets in detail/export. Daily HR means must never be titled “resting heart rate.” Accounts with no currently active workspace receive an explanatory access state with sign-out, rather than a blank shell or a guessed role.
+
 ## Acceptance scenarios for later browser pass
 
 - Patient signs in, reads synthetic status, downloads sample, uploads it, waits for a genuine durable receipt, and finds its dates/metrics in My data.
