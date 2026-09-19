@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { Dispatch, PropsWithChildren, SetStateAction } from 'react'
 
 import { useApi } from '../../api/context'
@@ -92,7 +92,9 @@ export function ResearchScopeProvider({
 
   useEffect(() => {
     if (range || available.status !== 'ready' || !available.data.daily_first_date || !available.data.daily_last_date) return
-    onRangeChange(initialResearchRange(available.data.daily_first_date, available.data.daily_last_date))
+    const initial = initialResearchRange(available.data.daily_first_date, available.data.daily_last_date)
+    setRangeIsValid(true)
+    onRangeChange(initial)
   }, [available, onRangeChange, range])
 
   const scope = useMemo<ResearchScope>(() => ({
@@ -121,6 +123,12 @@ export function useResearchScope(): ResearchScope {
 
 export function ResearchDateScope() {
   const { available, committedRange, participants, range, setRange, setRangeIsValid } = useResearchScope()
+  const committedRangeKey = committedRange ? `${committedRange.startDate}:${committedRange.endDate}` : ''
+
+  useLayoutEffect(() => {
+    setRangeIsValid(true)
+  }, [committedRangeKey, setRangeIsValid])
+
   const dailyBounds = available.status === 'ready'
     ? { first: available.data.daily_first_date, last: available.data.daily_last_date }
     : { first: null, last: null }

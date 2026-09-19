@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -55,5 +55,43 @@ describe('ResearchScopeProvider', () => {
     await user.click(screen.getByRole('button', { name: 'Change research page' }))
     await user.click(screen.getByRole('button', { name: 'Change research page' }))
     expect(screen.getByText('heart_rate:participant-1,participant-3')).toBeVisible()
+  })
+
+  it('resets an incomplete draft and reactivates its committed scope across Participants, Compare, and Exports', async () => {
+    const api = {
+      research: {
+        participants: vi.fn().mockResolvedValue([{ id: 'participant-1', participant_code: 'P-001' }]),
+        cohortAvailableRange: vi.fn().mockResolvedValue({ participant_count: 1, daily_first_date: '2023-03-09', daily_last_date: '2026-03-08', raw_first_date: null, raw_last_date: null, time_basis: 'participant local calendar date', availability_meaning: 'stored records' }),
+      },
+    } as unknown as FieldworkApi
+    const pages = ['Participants', 'Compare', 'Exports'] as const
+
+    function PageView({ page }: { page: typeof pages[number] }) {
+      const { range } = useResearchScope()
+      return <><ResearchDateScope /><output>{page}: {range ? 'active' : 'inactive'}</output></>
+    }
+
+    function Harness() {
+      const [range, setRange] = useState({ startDate: '2026-03-01', endDate: '2026-03-08' })
+      const [page, setPage] = useState<typeof pages[number]>('Participants')
+      const [compareSelection, setCompareSelection] = useState<ResearchCompareSelection | null>(null)
+      return <ResearchScopeProvider studyId="study-1" range={range} onRangeChange={setRange} compareSelection={compareSelection} onCompareSelectionChange={setCompareSelection}>
+        {pages.map((item) => <button type="button" key={item} onClick={() => setPage(item)}>{item}</button>)}
+        <PageView key={page} page={page} />
+      </ResearchScopeProvider>
+    }
+
+    render(<ApiProvider value={api}><Harness /></ApiProvider>)
+    await screen.findByLabelText('From')
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '' } })
+    expect(screen.getByLabelText('From')).toHaveValue('')
+    expect(screen.getByText('Participants: inactive')).toBeVisible()
+
+    for (const page of ['Compare', 'Exports'] as const) {
+      fireEvent.click(screen.getByRole('button', { name: page }))
+      expect(screen.getByLabelText('From')).toHaveValue('2026-03-01')
+      expect(screen.getByLabelText('To')).toHaveValue('2026-03-08')
+      expect(screen.getByText(`${page}: active`)).toBeVisible()
+    }
   })
 })
