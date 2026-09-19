@@ -422,4 +422,55 @@ describe('App session routing', () => {
     await user.click(accept)
     expect(acceptInvitation).not.toHaveBeenCalled()
   })
+
+  it('waits for a pending invitation cookie mutation and revokes the resulting session before enabling sign-in', async () => {
+    window.history.replaceState({}, '', '/accept-invitation?token=logout-overlap')
+    const admin = {
+      id: 'admin', email: 'admin@example.test', participant_id: null, csrf_token: 'admin-token',
+      roles: [{ role: 'admin', study_id: null, study_code: null }],
+    }
+    const invited = {
+      id: 'invited', email: 'invited@example.test', participant_id: null, csrf_token: 'invited-token',
+      roles: [{ role: 'researcher', study_id: 'study', study_code: 'DEMO' }],
+    }
+    const acceptance = deferred<void>()
+    let cookie: 'admin' | 'invited' | null = 'admin'
+    const logoutCsrf: string[] = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) {
+        if (cookie === 'admin') return Promise.resolve(json(admin))
+        if (cookie === 'invited') return Promise.resolve(json(invited))
+        return Promise.resolve(json({ detail: 'not authenticated' }, 401))
+      }
+      if (target.endsWith('/api/invitations/accept')) {
+        return acceptance.promise.then(() => {
+          cookie = 'invited'
+          return json({ account_created: true, requires_login: false, email: invited.email, enrollment_id: null, participant_code: null, csrf_token: invited.csrf_token })
+        })
+      }
+      if (target.endsWith('/api/auth/logout')) {
+        const csrf = new Headers(init?.headers).get('X-CSRF-Token')
+        if (csrf) logoutCsrf.push(csrf)
+        const expected = cookie === 'admin' ? admin.csrf_token : cookie === 'invited' ? invited.csrf_token : null
+        if (csrf !== expected) return Promise.resolve(json({ detail: 'invalid CSRF' }, 403))
+        cookie = null
+        return Promise.resolve(new Response(null, { status: 204 }))
+      }
+      return Promise.resolve(json([]))
+    }))
+
+    render(<App />)
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText(/Password/), 'new-invited-account-password')
+    await user.click(screen.getByRole('button', { name: 'Accept invitation' }))
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeDisabled()
+    await act(async () => { acceptance.resolve() })
+    await waitFor(() => expect(cookie).toBeNull())
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled()
+    expect(logoutCsrf).toContain(invited.csrf_token)
+  })
 })

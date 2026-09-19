@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -52,6 +52,32 @@ describe('DailyLineChart', () => {
         { instant: '2026-03-08T00:00:00Z', value: 60 },
         { instant: '2026-03-08T01:00:00Z', value: 61 },
       ]} />)
+
+      expect(container.querySelector('.detail-chart-narrow .line-chart')).toHaveAttribute('viewBox', '0 0 360 212')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('uses compact intraday geometry when a desktop detail container is too narrow for the wide chart', async () => {
+    const observers: ResizeObserverCallback[] = []
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) { observers.push(callback) }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    try {
+      const { container } = render(<IntradayLineChart title="Observed samples" unit="beats per minute" originalObservationCount={2} aggregation="Raw samples" points={[
+        { instant: '2026-03-08T00:00:00Z', value: 60 },
+        { instant: '2026-03-08T01:00:00Z', value: 61 },
+      ]} />)
+
+      await waitFor(() => expect(observers).toHaveLength(1))
+      act(() => {
+        observers[0]!([{ contentRect: { width: 448 } } as ResizeObserverEntry] as ResizeObserverEntry[], {} as ResizeObserver)
+      })
 
       expect(container.querySelector('.detail-chart-narrow .line-chart')).toHaveAttribute('viewBox', '0 0 360 212')
     } finally {

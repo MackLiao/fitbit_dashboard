@@ -26,9 +26,19 @@ import type { ResearchCompareSelection } from './pages/research/ResearchScope'
 type WorkspaceKind = 'research' | 'patient' | 'admin'
 type Workspace = { value: string; kind: WorkspaceKind; label: string; studyId?: string; studyCode?: string | null }
 type LogoutState = { token: string | null; phase: 'pending' | 'failed'; error: string | null }
-type AccountOperation = { id: number; sessionEpoch: number }
+type CookieMutation = { id: number; settled: Promise<void>; settle: () => void }
+type AccountOperation = { id: number; sessionEpoch: number; cookieMutation: CookieMutation }
 
 let retainedInvitationToken: string | null = null
+
+function createCookieMutation(id: number): CookieMutation {
+  let resolve!: () => void
+  return {
+    id,
+    settled: new Promise<void>((done) => { resolve = done }),
+    settle: () => resolve(),
+  }
+}
 
 function pathname(): string {
   return window.location.pathname || '/'
@@ -184,6 +194,7 @@ export function App() {
   const logoutStateRef = useRef<LogoutState | null>(null)
   const sessionEpoch = useRef(0)
   const accountOperation = useRef<AccountOperation | null>(null)
+  const cookieMutationBarrier = useRef<CookieMutation | null>(null)
   const accountOperationId = useRef(0)
   const invitationToken = useMemo(captureInvitationToken, [])
 
@@ -202,14 +213,18 @@ export function App() {
   const invalidateAccountEstablishment = () => {
     sessionEpoch.current += 1
     accountOperation.current = null
+    // The rendered continuation is invalid, but a cookie-mutating request can
+    // still be in transit. Its barrier remains until that transport settles.
     setAccountOperationPending(false)
   }
 
   if (!clientRef.current) {
     clientRef.current = new ApiClient({
       onUnauthorized: () => {
+        const pendingCookieMutation = cookieMutationBarrier.current
         invalidateAccountEstablishment()
         clearHealthState()
+        if (pendingCookieMutation && !logoutStateRef.current) beginLogout(null, true)
       },
     })
   }
@@ -270,12 +285,19 @@ export function App() {
     return true
   }
 
+  const settleCookieMutation = (mutation: CookieMutation) => {
+    mutation.settle()
+    if (cookieMutationBarrier.current?.id === mutation.id) cookieMutationBarrier.current = null
+  }
+
   const beginAccountOperation = (): AccountOperation => {
     if (logoutStateRef.current) throw new ApiError(409, 'Confirm sign-out with the server before establishing another account.')
-    if (accountOperation.current) throw new ApiError(409, 'Another account action is still in progress. Wait for it to finish before continuing.')
-    const operation = { id: accountOperationId.current + 1, sessionEpoch: sessionEpoch.current }
+    if (accountOperation.current || cookieMutationBarrier.current) throw new ApiError(409, 'Another account action is still in progress. Wait for it to finish before continuing.')
+    const id = accountOperationId.current + 1
+    const operation = { id, sessionEpoch: sessionEpoch.current, cookieMutation: createCookieMutation(id) }
     accountOperationId.current = operation.id
     accountOperation.current = operation
+    cookieMutationBarrier.current = operation.cookieMutation
     setAccountOperationPending(true)
     return operation
   }
@@ -296,7 +318,7 @@ export function App() {
   const signIn = async (email: string, password: string) => {
     const operation = beginAccountOperation()
     try {
-      const user = await api.login(email, password)
+      const user = await api.login(email, password).finally(() => settleCookieMutation(operation.cookieMutation))
       if (!establishSession(user, operation.sessionEpoch, operation.id)) {
         throw new ApiError(409, 'This account action was superseded. Please try again.')
       }
@@ -305,67 +327,92 @@ export function App() {
     }
   }
 
-  const beginLogout = (token: string) => {
+  const completeLogout = (attempt: number) => {
+    if (logoutAttempt.current === attempt) setTrackedLogoutState(null)
+  }
+
+  const failLogout = (attempt: number, token: string | null, reason: unknown) => {
+    if (logoutAttempt.current !== attempt) return
+    // A server-side 401 means there is no session left to revoke. It is safe
+    // to let the next account action begin, while other failures remain visible.
+    if (reason instanceof ApiError && reason.status === 401) {
+      completeLogout(attempt)
+      return
+    }
+    const detail = reason instanceof ApiError ? reason.message : 'The server could not confirm sign-out.'
+    setTrackedLogoutState({ token, phase: 'failed', error: detail })
+  }
+
+  const revokeWithCurrentCsrf = (attempt: number, token: string | null) => {
+    const revocation = api.logout()
+    // The request captured the current CSRF token above. Clear client state
+    // again immediately so this short-lived reconciliation never renders data.
+    client.clearSession()
+    void revocation.then(
+      () => completeLogout(attempt),
+      (reason: unknown) => failLogout(attempt, token, reason),
+    )
+  }
+
+  const resolveCurrentSessionAndRevoke = async (attempt: number, token: string | null) => {
+    try {
+      const current = await api.me({ notifyUnauthorized: false })
+      if (logoutAttempt.current !== attempt) return
+      // This token is used only to revoke the cookie session that exists now;
+      // it is never established as rendered account state.
+      client.setCsrfToken(current.csrf_token)
+      revokeWithCurrentCsrf(attempt, token)
+    } catch (reason) {
+      failLogout(attempt, token, reason)
+    }
+  }
+
+  const revokeAfterCookieMutation = async (attempt: number, token: string | null, mutation: CookieMutation) => {
+    await mutation.settled
+    if (logoutAttempt.current !== attempt) return
+    await resolveCurrentSessionAndRevoke(attempt, token)
+  }
+
+  const beginLogout = (token: string | null, resolveCurrentSession = false) => {
     const attempt = logoutAttempt.current + 1
     logoutAttempt.current = attempt
+    const pendingCookieMutation = cookieMutationBarrier.current
     invalidateAccountEstablishment()
-    // Retrying uses the token held only in this component. The request has its
-    // own header snapshot before the client session is invalidated below.
-    client.setCsrfToken(token)
-    const revocation = api.logout()
     client.clearSession()
     clearHealthState()
     setTrackedLogoutState({ token, phase: 'pending', error: null })
     navigate('/')
-    void revocation.then(
-      () => {
-        if (logoutAttempt.current === attempt) setTrackedLogoutState(null)
-      },
-      (reason: unknown) => {
-        if (logoutAttempt.current !== attempt) return
-        // A server-side 401 means there is no session left to revoke. It is
-        // safe to let the next sign-in begin, while other failures remain visible.
-        if (reason instanceof ApiError && reason.status === 401) {
-          setTrackedLogoutState(null)
-          return
-        }
-        const detail = reason instanceof ApiError ? reason.message : 'The server could not confirm sign-out.'
-        setTrackedLogoutState({ token, phase: 'failed', error: detail })
-      },
-    )
+    if (pendingCookieMutation) {
+      void revokeAfterCookieMutation(attempt, token, pendingCookieMutation)
+      return
+    }
+    if (resolveCurrentSession || !token) {
+      void resolveCurrentSessionAndRevoke(attempt, token)
+      return
+    }
+    client.setCsrfToken(token)
+    revokeWithCurrentCsrf(attempt, token)
   }
 
   const signOut = () => {
     const preserveInvitation = pathname() === '/accept-invitation' && Boolean(retainedInvitationToken)
     setInvitationContinuation(preserveInvitation)
-    const token = client.csrfToken
-    if (token) {
-      beginLogout(token)
-      return
-    }
-    logoutAttempt.current += 1
-    invalidateAccountEstablishment()
-    client.clearSession()
-    clearHealthState()
-    setTrackedLogoutState({
-      token: null,
-      phase: 'failed',
-      error: 'The server session could not be confirmed because the local sign-out token is unavailable.',
-    })
-    navigate('/')
+    beginLogout(client.csrfToken)
   }
 
   const retrySignOut = () => {
     const currentLogoutState = logoutStateRef.current
-    if (!currentLogoutState || currentLogoutState.phase !== 'failed' || !currentLogoutState.token) return
-    beginLogout(currentLogoutState.token)
+    if (!currentLogoutState || currentLogoutState.phase !== 'failed') return
+    // The prior token can be stale after a pending cookie mutation. Retry from
+    // a fresh current-session lookup rather than reusing it as authority.
+    beginLogout(currentLogoutState.token, true)
   }
 
   const acceptInvitation = async (password?: string) => {
     if (!invitationToken) throw new ApiError(400, 'This invitation link is incomplete or has already been removed from this page.')
     const operation = beginAccountOperation()
     try {
-      const result = await api.acceptInvitation(invitationToken, password)
+      const result = await api.acceptInvitation(invitationToken, password).finally(() => settleCookieMutation(operation.cookieMutation))
       if (!accountOperationIsCurrent(operation)) {
         throw new ApiError(409, 'This account action was superseded. Please try again.')
       }
@@ -395,7 +442,7 @@ export function App() {
   const inviteRoute = routePath === '/accept-invitation'
   if (!session) {
     const signOutNotice = logoutState ? {
-      retryable: logoutState.phase === 'failed' && Boolean(logoutState.token),
+      retryable: logoutState.phase === 'failed',
       message: logoutState.phase === 'pending'
         ? 'Confirming sign-out with the server before another account can sign in.'
         : `Sign-out could not be confirmed. ${logoutState.error ?? 'Retry sign-out before signing in.'}`,

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { RefObject } from 'react'
 
 import type { DailyTrendRow, MetricName, SleepSession, SleepStage } from '../api/types'
 import { calendarDateLabel, calendarDates, dailySeries, decimalValue } from '../lib/data'
@@ -11,6 +12,7 @@ const dailyWidth = 360
 const detailWidth = 720
 const narrowDetailWidth = 360
 const detailHeight = 212
+const narrowDetailContainerWidth = 600
 const utcTimeFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: 'UTC', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: false,
 })
@@ -167,6 +169,31 @@ function useNarrowViewport(): boolean {
   return narrow
 }
 
+function useNarrowDetailChart(): { detailRef: RefObject<HTMLElement | null>; narrow: boolean } {
+  const detailRef = useRef<HTMLElement | null>(null)
+  const viewportNarrow = useNarrowViewport()
+  const [containerNarrow, setContainerNarrow] = useState(false)
+
+  useEffect(() => {
+    const element = detailRef.current
+    if (!element) return
+    const update = (width: number) => {
+      if (!Number.isFinite(width) || width <= 0) return
+      setContainerNarrow(width < narrowDetailContainerWidth)
+    }
+    update(element.getBoundingClientRect().width)
+    if (typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) update(entry.contentRect.width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  return { detailRef, narrow: viewportNarrow || containerNarrow }
+}
+
 function titleCase(value: string): string {
   return value ? value[0]!.toUpperCase() + value.slice(1) : value
 }
@@ -266,13 +293,13 @@ export function IntradayLineChart({
   originalObservationCount: number
   aggregation: string
 }) {
-  const narrow = useNarrowViewport()
+  const { detailRef, narrow } = useNarrowDetailChart()
   const width = narrow ? narrowDetailWidth : detailWidth
   const parsed = parseTimedPoints(points)
   const chart = timedChartPoints(parsed, width, detailHeight)
   const segments = chart ? timedLineSegments(chart.points) : []
   return (
-    <figure className={`chart-figure detail-chart ${narrow ? 'detail-chart-narrow' : ''}`}>
+    <figure ref={detailRef} className={`chart-figure detail-chart ${narrow ? 'detail-chart-narrow' : ''}`}>
       <figcaption><strong>{title}</strong><span>{unit}</span></figcaption>
       {chart ? <svg className="line-chart" viewBox={`0 0 ${width} ${detailHeight}`} role="img" aria-label={`${title}: ${chart.points.length} returned points from ${originalObservationCount} original observations. UTC time is proportional; lines break across gaps longer than 30 minutes. ${aggregation}.`}>
         <title>{title}</title>
