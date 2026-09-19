@@ -43,6 +43,9 @@ Add real PostgreSQL integration tests and an executable `scripts/benchmark.py`.
   explicit server aggregation if necessary. Avoid per-person/per-day database
   loops for cohort coverage. Do not read source snapshots for ordinary charts;
   charts use the authorized canonical data indexes.
+  Dense intraday plots use explicit deterministic aggregation within their
+  point limit and report the original observation count; detail exports retain
+  original stored rows. Cohort coverage is available in bulk to the UI.
 - Return units, aggregation, provenance/synthetic status, time basis, available
   observations, and missing-data conventions. Missing remains null/absent;
   recorded zero remains a value. Do not interpolate gaps.
@@ -81,6 +84,8 @@ revisions, and canonical/contributing sleep revisions under a consistent
 database snapshot. Generate from those inputs, not later current pointers.
 Permission rechecks must use fresh state even if input selection used a stable
 snapshot. Later imports cannot change an existing export.
+Artifact paths are unique to the generating attempt/revision: an expired worker
+cannot overwrite a newer successful attempt through a shared job-ID filename.
 
 Stream bounded CSV files into a private ZIP, with predictable filenames and a
 manifest recording:
@@ -141,7 +146,10 @@ summaries atomically and exposes its real counts.
 The seed is explicitly nonproduction, idempotent, and preserves existing
 account, enrollment, consent, sharing, withdrawal, and imported-current-data
 choices. Rerunning it must not reactivate participation or overwrite imported
-current data. Keep operator seeding separate from ordinary application startup.
+current data. Preserve deliberately removed current pointers as well as current
+values; a source revision moving off a seeded date must not cause setup to
+resurrect the old demo summary. Keep operator seeding separate from ordinary
+application startup.
 Tests should cover these invariants without repeatedly generating the entire
 large dataset for every test case; also verify one full-scale fresh seed.
 
