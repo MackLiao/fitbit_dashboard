@@ -63,3 +63,11 @@ revoked access. Clear prior results when a scope request fails, and cancel or
 ignore responses from a previous study, participant, date range, or account.
 An unavailable raw-detail date must lead to a useful availability explanation
 and selectable dates; do not fabricate detail from daily-only summaries.
+
+Meaningful frontend tests should cover role-based navigation, unauthenticated
+invitation acceptance, a CSRF-protected mutation, upload receipt progression,
+permission/session errors, and an older request resolving after scope changes.
+Assert visible outcomes rather than component internals. Include calendar-date
+formatting and the distinction between a missing value and recorded zero. The
+browser walkthrough separately verifies rendering, real service integration,
+keyboard use, and narrow layouts.
