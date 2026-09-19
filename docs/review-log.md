@@ -112,3 +112,42 @@ and all five contributing raw source digests/classifications. A maximum comparis
 returned 300 summaries over 327,243 daily records in about six seconds. Measured
 conditions and limitations belong to the benchmark report; no full native-history,
 container, live Google, or lab-server validation is implied.
+
+## Stage 4: the complete web experience
+
+The React application provides patient, researcher and administration workspaces
+against the real API, including invitations, contributions, mock source controls,
+scoped data exploration, coverage, comparison, export receipts and downloads.
+Initial frontend implementation was `fe5f83d`. Backend corrections `fa8c305` and
+`d325d7c` normalize sleep-duration arithmetic to UTC, keep original offsets, move
+the standard sample/mock fixture to March 9 outside the seed's raw window, and
+identify new exports with the corrected calculation version.
+
+Specification review required coherent date/cohort state across navigation,
+scope-wide clearing on permission loss, clear loading/error/absence states,
+elapsed-time chart geometry and truthful availability labels. The independent
+quality review additionally required request-generation checks through response
+body consumption, guarded export saves, visible logout retry, invitation
+continuation for new and existing accounts, and serialization of requests that
+can replace the session cookie. Tests cover sign-out during delayed invitation
+and session-refresh responses, as well as current versus obsolete 401 responses.
+
+The final frontend gates approve `8e1ff9d`. The shipping frontend suite has
+`56` passing tests, with TypeScript, production build, frozen lockfile and diff
+checks passing. Independent reviewer reproductions cover the corrected behaviors;
+both reviewers independently ran all 20 preserved probes at the approved head. Backend verification remains 132
+tests plus an independent fresh-seed check showing March 8 daily and detail sleep
+both 360 minutes. No backend change occurred during the later UI/session corrections.
+
+Main browser verification exercised normal authentication and invalid credentials,
+patient sample/duplicate/malformed uploads, real worker receipts, mock sync and
+disconnect, study-scoped displays, coverage keyboard controls, persistent dates
+and cohorts, unknown/zero/missing distinctions, and actual export controls. ZIP
+contents from the UI-requested exports were independently verified through an
+authorized API download. Responsive checks include phone and intermediate desktop
+widths, with readable chart columns and contained tables/forms. The final validation
+report distinguishes these walkthroughs from automated tests and records the two
+optional access changes rejected by automatic approval review.
+
+Stage 5 operations/recovery and final-root runtime verification remain separate
+gates; Stage 4 approval alone is not a complete handoff or production-readiness claim.

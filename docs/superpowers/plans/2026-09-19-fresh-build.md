@@ -80,7 +80,7 @@
 - [x] Stage 1 spec / quality reviews (independent Astra approvals; concurrent consent/sharing/withdrawal regression fixed and re-reviewed)
 - [x] Stage 2 implementation / spec / quality (a852ba0; 97 PostgreSQL tests; independent specification and quality approvals)
 - [x] Stage 3 implementation / spec / quality (cb9061b; 130 backend tests; independent specification and quality approvals)
-- [ ] Stage 4 implementation / spec / quality
+- [x] Stage 4 implementation / spec / quality (8e1ff9d; 56 frontend tests and 20 independent reviewer probes; both Astra approvals, typecheck/build/frozen lock pass; backend 132 tests plus fresh-seed UTC duration check)
 - [ ] Stage 5 implementation / spec / quality
 - [ ] Final integrated review and verified handoff
 
