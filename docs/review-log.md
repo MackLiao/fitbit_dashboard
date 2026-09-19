@@ -46,6 +46,14 @@ Z-normalized timestamps with independent observed offsets, classic stage labels,
 nested sleep revision timestamps, and the actual processing-status enum values.
 Live credentials are not necessary to test these mapping rules.
 
-Status: corrections underway; specification re-review and independent quality
-review are pending. Later stages must use the corrected canonical publication
-and query boundaries.
+Corrections were committed in `10b4af5` and `7187f48`. Follow-up specification
+review also caught window-edge duplicate publication and lost conflict metadata
+when an existing observation won an equal-revision disagreement. The corrected
+implementation separates write dates from surrounding read context, retains
+lossless source snapshots, and records conflict lineage across steps, heart
+rate, and immutable sleep successors.
+
+Specification review approved `7187f48` after independently running 84 backend
+tests and eight reviewer reproductions, with migrations through `0005`, Ruff,
+formatting, and diff checks passing. A fresh independent quality review is
+underway. Later stages must use the corrected publication and query boundaries.
