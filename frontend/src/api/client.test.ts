@@ -57,6 +57,39 @@ describe('ApiClient', () => {
     expect(onUnauthorized).toHaveBeenCalledOnce()
   })
 
+  it('does not let a delayed old-session 401 clear a newer session', async () => {
+    let resolveResponse: ((response: Response) => void) | undefined
+    const delayedResponse = new Promise<Response>((resolve) => { resolveResponse = resolve })
+    const onUnauthorized = vi.fn()
+    const client = new ApiClient({ fetchImpl: vi.fn().mockReturnValue(delayedResponse), onUnauthorized })
+
+    client.setCsrfToken('session-a')
+    const oldRequest = client.get('/research/exports/export-a/download').catch((error) => error)
+    client.clearSession()
+    client.setCsrfToken('session-b')
+    resolveResponse?.(new Response(JSON.stringify({ detail: 'expired' }), { status: 401, headers: { 'Content-Type': 'application/json' } }))
+
+    await oldRequest
+
+    expect(client.csrfToken).toBe('session-b')
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
+  it('does not return a successful old-session download after the session changes', async () => {
+    let resolveResponse: ((response: Response) => void) | undefined
+    const delayedResponse = new Promise<Response>((resolve) => { resolveResponse = resolve })
+    const client = new ApiClient({ fetchImpl: vi.fn().mockReturnValue(delayedResponse) })
+
+    client.setCsrfToken('session-a')
+    const oldDownload = client.download('/research/exports/export-a/download')
+    client.clearSession()
+    client.setCsrfToken('session-b')
+    resolveResponse?.(new Response('private-export', { status: 200, headers: { 'Content-Type': 'application/zip' } }))
+
+    await expect(oldDownload).rejects.toMatchObject({ status: 401 })
+    expect(client.csrfToken).toBe('session-b')
+  })
+
   it('uses a safe invalid-credentials message for a login 401', async () => {
     const client = new ApiClient({
       fetchImpl: vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'incorrect password' }), { status: 401 })),

@@ -49,6 +49,8 @@ export function ResearchExportsPage() {
   const [error, setError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
   const settledReceiptId = useRef<string | null>(null)
+  const activeDownload = useRef<AbortController | null>(null)
+  const activePage = useRef(true)
   const history = useAsyncResource(`research-export-history:${studyId}:${refresh}`, (signal) => api.research.exports(studyId, { signal }))
   const currentReceipt = useReceiptPolling(
     submitted,
@@ -64,6 +66,15 @@ export function ResearchExportsPage() {
     setMessage(exportReceiptCopy(currentReceipt))
     setRefresh((current) => current + 1)
   }, [currentReceipt])
+
+  useEffect(() => {
+    activePage.current = true
+    return () => {
+      activePage.current = false
+      activeDownload.current?.abort()
+      activeDownload.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (participants.status !== 'ready') return
@@ -102,13 +113,21 @@ export function ResearchExportsPage() {
   }
 
   const download = async (receipt: ExportReceipt) => {
+    activeDownload.current?.abort()
+    const controller = new AbortController()
+    activeDownload.current = controller
     setDownloading(receipt.id)
     setError(null)
     try {
-      downloadBlob(await api.research.downloadExport(receipt.id), `fieldwork-${receipt.resolution}-export-${receipt.id}.zip`)
+      const archive = await api.research.downloadExport(receipt.id, { signal: controller.signal })
+      if (!activePage.current || controller.signal.aborted || activeDownload.current !== controller) return
+      downloadBlob(archive, `fieldwork-${receipt.resolution}-export-${receipt.id}.zip`)
     } catch (reason) {
+      if (!activePage.current || controller.signal.aborted || activeDownload.current !== controller) return
       setError(reason instanceof ApiError ? reason.message : 'The export could not be downloaded.')
     } finally {
+      if (!activePage.current || activeDownload.current !== controller) return
+      activeDownload.current = null
       setDownloading(null)
     }
   }

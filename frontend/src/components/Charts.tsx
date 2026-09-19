@@ -47,18 +47,34 @@ function chartPoints(
   width: number,
   height: number,
   includeZero: boolean,
-): { points: Array<Point | null>; minimum: number | null; maximum: number | null; left: number; right: number; top: number; bottom: number } {
+): {
+  points: Array<Point | null>
+  minimum: number | null
+  maximum: number | null
+  observedMinimum: number | null
+  observedMaximum: number | null
+  left: number
+  right: number
+  top: number
+  bottom: number
+} {
   const numeric = values.flatMap((item) => item.value === null ? [] : [item.value])
   const left = 45
   const right = 12
   const top = 24
   const bottom = 37
-  if (!numeric.length) return { points: values.map(() => null), minimum: null, maximum: null, left, right, top, bottom }
+  if (!numeric.length) return {
+    points: values.map(() => null), minimum: null, maximum: null, observedMinimum: null, observedMaximum: null, left, right, top, bottom,
+  }
   const { minimum, maximum } = scaleDomain(numeric, includeZero)
+  const observedMinimum = Math.min(...numeric)
+  const observedMaximum = Math.max(...numeric)
   const span = maximum - minimum || 1
   return {
     minimum,
     maximum,
+    observedMinimum,
+    observedMaximum,
     left,
     right,
     top,
@@ -188,7 +204,7 @@ export function DailyLineChart({
           {singlePoint ? <text x={singlePoint.x + 6} y={singlePoint.y < 35 ? singlePoint.y + 15 : singlePoint.y - 7} className="chart-value-label">{formatMeasure(singlePoint.value, metricUnit[metric])}</text> : null}
         </svg>
       ) : <div className="chart-empty">No stored {metricTitle[metric].toLowerCase()} values fall in this selected calendar range.</div>}
-      {present.length ? <p className="chart-axis-context"><span><b>{formatMeasure(chart.minimum)}</b> low value</span><span><b>{formatMeasure(chart.maximum)}</b> high value</span><span>Values by participant-local date</span></p> : null}
+      {present.length ? <p className="chart-axis-context"><span><b>{formatMeasure(chart.observedMinimum)}</b> observed low value</span><span><b>{formatMeasure(chart.observedMaximum)}</b> observed high value</span><span>Values by participant-local date</span></p> : null}
       <p className="chart-summary">{description}</p>
     </figure>
   )

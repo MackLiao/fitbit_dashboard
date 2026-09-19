@@ -25,6 +25,7 @@ import type { ResearchCompareSelection } from './pages/research/ResearchScope'
 
 type WorkspaceKind = 'research' | 'patient' | 'admin'
 type Workspace = { value: string; kind: WorkspaceKind; label: string; studyId?: string; studyCode?: string | null }
+type LogoutState = { token: string | null; phase: 'pending' | 'failed'; error: string | null }
 
 let retainedInvitationToken: string | null = null
 
@@ -174,7 +175,10 @@ export function App() {
   const [workspaceValue, setWorkspaceValue] = useState<string | null>(null)
   const [researchRanges, setResearchRanges] = useState<Record<string, { startDate: string; endDate: string }>>({})
   const [researchCompareSelection, setResearchCompareSelection] = useState<ResearchCompareSelection | null>(null)
+  const [logoutState, setLogoutState] = useState<LogoutState | null>(null)
+  const [invitationContinuation, setInvitationContinuation] = useState(false)
   const clientRef = useRef<ApiClient | null>(null)
+  const logoutAttempt = useRef(0)
   const invitationToken = useMemo(captureInvitationToken, [])
 
   if (!clientRef.current) {
@@ -184,6 +188,7 @@ export function App() {
         setWorkspaceValue(null)
         setResearchRanges({})
         setResearchCompareSelection(null)
+        setLogoutState(null)
       },
     })
   }
@@ -227,29 +232,84 @@ export function App() {
     setWorkspaceValue(first?.value ?? null)
     setResearchRanges({})
     setResearchCompareSelection(null)
-    if (first) navigate(defaultPath(first))
+    if (invitationContinuation && retainedInvitationToken) {
+      navigate('/accept-invitation')
+    } else if (first) {
+      navigate(defaultPath(first))
+    }
   }
 
   const signIn = async (email: string, password: string) => {
+    if (logoutState) throw new ApiError(409, 'Confirm sign-out with the server before signing in again.')
     const user = await api.login(email, password)
     establishSession(user)
   }
 
-  const signOut = () => {
-    const logout = client.csrfToken ? api.logout() : Promise.resolve()
+  const clearHealthState = () => {
     setSession(null)
     setWorkspaceValue(null)
     setResearchRanges({})
     setResearchCompareSelection(null)
+  }
+
+  const beginLogout = (token: string) => {
+    const attempt = logoutAttempt.current + 1
+    logoutAttempt.current = attempt
+    // Retrying uses the token held only in this component. The request has its
+    // own header snapshot before the client session is invalidated below.
+    client.setCsrfToken(token)
+    const revocation = api.logout()
     client.clearSession()
+    clearHealthState()
+    setLogoutState({ token, phase: 'pending', error: null })
     navigate('/')
-    void logout.catch(() => undefined)
+    void revocation.then(
+      () => {
+        if (logoutAttempt.current === attempt) setLogoutState(null)
+      },
+      (reason: unknown) => {
+        if (logoutAttempt.current !== attempt) return
+        // A server-side 401 means there is no session left to revoke. It is
+        // safe to let the next sign-in begin, while other failures remain visible.
+        if (reason instanceof ApiError && reason.status === 401) {
+          setLogoutState(null)
+          return
+        }
+        const detail = reason instanceof ApiError ? reason.message : 'The server could not confirm sign-out.'
+        setLogoutState({ token, phase: 'failed', error: detail })
+      },
+    )
+  }
+
+  const signOut = () => {
+    const preserveInvitation = pathname() === '/accept-invitation' && Boolean(retainedInvitationToken)
+    setInvitationContinuation(preserveInvitation)
+    const token = client.csrfToken
+    if (token) {
+      beginLogout(token)
+      return
+    }
+    logoutAttempt.current += 1
+    client.clearSession()
+    clearHealthState()
+    setLogoutState({
+      token: null,
+      phase: 'failed',
+      error: 'The server session could not be confirmed because the local sign-out token is unavailable.',
+    })
+    navigate('/')
+  }
+
+  const retrySignOut = () => {
+    if (!logoutState || logoutState.phase !== 'failed' || !logoutState.token) return
+    beginLogout(logoutState.token)
   }
 
   const acceptInvitation = async (password?: string) => {
     if (!invitationToken) throw new ApiError(400, 'This invitation link is incomplete or has already been removed from this page.')
     const result = await api.acceptInvitation(invitationToken, password)
     retainedInvitationToken = null
+    setInvitationContinuation(false)
     if (!result.requires_login) {
       if (result.csrf_token) client.setCsrfToken(result.csrf_token)
       const user = await api.me()
@@ -260,14 +320,24 @@ export function App() {
 
   if (bootStatus === 'loading') return <main className="app-loading"><LoadingState label="Opening Fieldwork" /></main>
   if (bootStatus === 'error') return <main className="auth-page"><section className="auth-card"><ErrorState message={bootError ?? 'The local service could not be reached.'} /></section></main>
-  if (path.split('?')[0] === '/accept-invitation') return <ApiProvider value={api}><InvitationPage token={invitationToken} signedIn={Boolean(session)} onAccept={acceptInvitation} onSignIn={() => navigate('/')} onSignOut={session ? signOut : undefined} /></ApiProvider>
-  if (!session) return <ApiProvider value={api}><LoginPage onLogin={signIn} /></ApiProvider>
+  const routePath = path.split('?')[0] ?? path
+  const inviteRoute = routePath === '/accept-invitation'
+  if (!session) {
+    if (inviteRoute) return <ApiProvider value={api}><InvitationPage token={invitationToken} signedIn={false} onAccept={acceptInvitation} onSignIn={() => { setInvitationContinuation(false); navigate('/') }} /></ApiProvider>
+    const signOutNotice = logoutState ? {
+      retryable: logoutState.phase === 'failed' && Boolean(logoutState.token),
+      message: logoutState.phase === 'pending'
+        ? 'Confirming sign-out with the server before another account can sign in.'
+        : `Sign-out could not be confirmed. ${logoutState.error ?? 'Retry sign-out before signing in.'}`,
+    } : null
+    return <ApiProvider value={api}><LoginPage onLogin={signIn} signOutNotice={signOutNotice} onRetrySignOut={retrySignOut} /></ApiProvider>
+  }
 
   const choices = workspaceOptions(session)
   const workspace = choices.find((choice) => choice.value === workspaceValue) ?? choices[0]
+  if (inviteRoute && !workspace) return <ApiProvider value={api}><InvitationPage token={invitationToken} signedIn onAccept={acceptInvitation} onSignIn={() => navigate('/')} onSignOut={signOut} /></ApiProvider>
   if (!workspace) return <AccessState onLogout={signOut} />
   const allowedPaths = navFor(workspace).map((item) => item.href)
-  const routePath = path.split('?')[0] ?? path
   const activePath = allowedPaths.includes(routePath) ? routePath : defaultPath(workspace)
   const routedPath = allowedPaths.includes(routePath) ? path : defaultPath(workspace)
 
@@ -293,7 +363,7 @@ export function App() {
         email={session.email}
         onLogout={signOut}
       >
-        <RoutedWorkspace workspace={workspace} path={routedPath} researchRanges={researchRanges} setResearchRanges={setResearchRanges} researchCompareSelection={researchCompareSelection} setResearchCompareSelection={setResearchCompareSelection} navigate={navigate} />
+        {inviteRoute ? <InvitationPage token={invitationToken} signedIn onAccept={acceptInvitation} onSignIn={() => navigate('/')} onSignOut={signOut} embedded /> : <RoutedWorkspace workspace={workspace} path={routedPath} researchRanges={researchRanges} setResearchRanges={setResearchRanges} researchCompareSelection={researchCompareSelection} setResearchCompareSelection={setResearchCompareSelection} navigate={navigate} />}
         {runtime && !runtime.live_google_available ? <p className="runtime-note">Live Google syncing and Google Takeout uploads are unavailable in this demonstration.</p> : null}
       </AppShell>
     </ApiProvider>

@@ -3,7 +3,15 @@ import type { FormEvent } from 'react'
 
 import { ApiError } from '../../api/client'
 
-export function LoginPage({ onLogin }: { onLogin: (email: string, password: string) => Promise<void> }) {
+export function LoginPage({
+  onLogin,
+  signOutNotice = null,
+  onRetrySignOut,
+}: {
+  onLogin: (email: string, password: string) => Promise<void>
+  signOutNotice?: { message: string; retryable: boolean } | null
+  onRetrySignOut?: () => void
+}) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [pending, setPending] = useState(false)
@@ -11,6 +19,7 @@ export function LoginPage({ onLogin }: { onLogin: (email: string, password: stri
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (signOutNotice) return
     setPending(true)
     setError(null)
     try {
@@ -29,13 +38,14 @@ export function LoginPage({ onLogin }: { onLogin: (email: string, password: stri
         <p className="eyebrow">Local research workspace</p>
         <h1 id="sign-in-title">Sign in</h1>
         <p>Use an invited Fieldwork account to access the local demonstration.</p>
+        {signOutNotice ? <section className="form-error sign-out-notice" role="alert"><p>{signOutNotice.message}</p>{signOutNotice.retryable && onRetrySignOut ? <button className="button button-secondary" type="button" onClick={onRetrySignOut}>Retry sign out</button> : null}</section> : null}
         <form onSubmit={submit} noValidate>
           <label htmlFor="login-email">Email address</label>
-          <input id="login-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+          <input id="login-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required disabled={Boolean(signOutNotice)} />
           <label htmlFor="login-password">Password</label>
-          <input id="login-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+          <input id="login-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required disabled={Boolean(signOutNotice)} />
           {error ? <p className="form-error" role="alert">{error}</p> : null}
-          <button className="button" type="submit" disabled={pending}>{pending ? 'Signing in…' : 'Sign in'}</button>
+          <button className="button" type="submit" disabled={pending || Boolean(signOutNotice)}>{pending ? 'Signing in…' : 'Sign in'}</button>
         </form>
         <p className="auth-note">Synthetic demonstration accounts may be listed in the local setup instructions.</p>
       </section>

@@ -73,6 +73,9 @@ export class ApiClient {
   private readonly fetchImpl: FetchLike
   private readonly onUnauthorized?: () => void
   private token: string | null = null
+  // Requests can finish after a logout or a different account has signed in.
+  // A response is only allowed to end the session it was sent with.
+  private sessionGeneration = 0
 
   constructor({ fetchImpl = window.fetch.bind(window), onUnauthorized }: ClientOptions = {}) {
     this.fetchImpl = fetchImpl
@@ -84,11 +87,15 @@ export class ApiClient {
   }
 
   setCsrfToken(token: string | null | undefined): void {
-    this.token = token || null
+    const nextToken = token || null
+    if (nextToken === this.token) return
+    this.token = nextToken
+    this.sessionGeneration += 1
   }
 
   clearSession(): void {
     this.token = null
+    this.sessionGeneration += 1
   }
 
   async get<T>(path: string, query?: Query, options?: ApiRequestOptions): Promise<T> {
@@ -145,12 +152,14 @@ export class ApiClient {
     },
   ): Promise<Response> {
     const unsafe = options.method !== 'GET'
-    if (unsafe && !isCsrfExempt(path) && !this.token) {
+    const requestToken = this.token
+    const requestGeneration = this.sessionGeneration
+    if (unsafe && !isCsrfExempt(path) && !requestToken) {
       throw new ApiError(403, 'Your session needs to be renewed before making a change.')
     }
 
     const headers = new Headers({ Accept: 'application/json' })
-    if (unsafe && this.token) headers.set('X-CSRF-Token', this.token)
+    if (unsafe && requestToken) headers.set('X-CSRF-Token', requestToken)
     if (options.body !== undefined) headers.set('Content-Type', 'application/json')
 
     let response: Response
@@ -167,10 +176,23 @@ export class ApiClient {
       throw new ApiError(0, 'The local service could not be reached. Check that it is running.')
     }
 
-    if (response.ok) return response
+    // A successful response can be just as sensitive as a 401. Do not return
+    // data or an export blob to a page whose authenticated session changed
+    // while the request was in flight.
+    if (response.ok) {
+      if (requestToken && requestGeneration !== this.sessionGeneration) {
+        throw new ApiError(401, 'Your session has ended. Sign in again.')
+      }
+      return response
+    }
 
     const payload = await readPayload(response)
-    if (response.status === 401 && !isCsrfExempt(path) && options.notifyUnauthorized !== false) {
+    if (
+      response.status === 401
+      && !isCsrfExempt(path)
+      && options.notifyUnauthorized !== false
+      && requestGeneration === this.sessionGeneration
+    ) {
       this.clearSession()
       this.onUnauthorized?.()
     }

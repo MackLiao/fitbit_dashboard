@@ -20,6 +20,16 @@ describe('DailyLineChart', () => {
     expect(screen.getByRole('cell', { name: '8,421 steps' })).toBeVisible()
   })
 
+  it('reports observed extrema separately from padded chart axis bounds', () => {
+    const { container } = render(<DailyLineChart metric="heart_rate" startDate="2026-03-08" endDate="2026-03-08" rows={[{
+      local_date: '2026-03-08', metric: 'heart_rate', value_integer: null, value_decimal: '70', observed_count: 1, raw_observation_count: 1, provenance: 'fixture', conflict_count: 0, summary_revision_id: 'summary-1',
+    }]} />)
+
+    expect(container.querySelector('.chart-axis-context')).toHaveTextContent('70 observed low value')
+    expect(container.querySelector('.chart-axis-context')).toHaveTextContent('70 observed high value')
+    expect(container.querySelector('.chart-axis-context')).not.toHaveTextContent('69 low value')
+  })
+
   it('positions intraday samples by UTC elapsed time and labels the UTC axes', () => {
     const { container } = render(<IntradayLineChart title="Observed samples" unit="beats per minute" originalObservationCount={3} aggregation="Raw samples" points={[
       { instant: '2026-03-08T00:00:00Z', value: 60 },

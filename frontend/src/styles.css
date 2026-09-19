@@ -101,11 +101,14 @@ button:disabled { cursor: wait; opacity: .56; }
 .auth-card input { width: 100%; border: 1px solid #b7c9bf; border-radius: 5px; padding: 10px; background: #fff; color: inherit; }
 .auth-card .button { justify-self: start; margin-top: 8px; }
 .form-error { color: #8b3f28 !important; font-size: .86rem; }
+.sign-out-notice { display: grid; gap: 8px; margin-top: 16px; padding: 11px 12px; border-left: 3px solid #a56a44; background: #fbf6ed; }
+.sign-out-notice p { margin: 0; }
 .auth-note, .optional-label { color: #6c7e77; font-size: .76rem; font-weight: 500; }
 .invite-result { margin-top: 20px; padding: 14px; background: #eaf3ec; border-left: 3px solid #16665b; }
 .invite-result p { margin: 5px 0 0; }
 .runtime-note { max-width: 800px; margin: 35px 0 0; color: #657970; font-size: .76rem; }
 .mobile-menu-button, .mobile-nav { display: none; }
+.invitation-embedded { min-height: min(620px, calc(100vh - 130px)); padding: 0; }
 
 .personal-scope { display: flex; justify-content: space-between; gap: 20px; align-items: end; margin: 18px 0; padding: 18px 20px; }
 .personal-scope p, .participant-heading p, .research-daily-panel > p, .section-heading p { margin: 4px 0 0; color: #587068; font-size: .85rem; }
@@ -144,7 +147,7 @@ button:disabled { cursor: wait; opacity: .56; }
 .chart-compact { padding: 0; }
 .detail-panel, .research-daily-panel, .comparison-series { min-width: 0; max-width: 100%; margin-top: 19px; padding: 20px; }
 .detail-date-label { display: grid; max-width: 260px; gap: 5px; margin: 16px 0 5px; color: #516d63; font-size: .76rem; font-weight: 700; }
-.detail-date-label select, .admin-form select, .admin-form input, .export-form input, .export-form select, .participant-list input { border: 1px solid #b9cbc1; border-radius: 4px; padding: 8px; background: #fff; color: inherit; }
+.detail-date-label select, .admin-form select, .admin-form input, .export-form input:not([type="checkbox"]):not([type="radio"]), .export-form select, .participant-list input { min-width: 0; max-width: 100%; width: 100%; border: 1px solid #b9cbc1; border-radius: 4px; padding: 8px; background: #fff; color: inherit; }
 .detail-table-region { width: 100%; min-width: 0; max-width: 100%; overflow: auto; margin-top: 13px; border-top: 1px solid #dce6df; border-bottom: 1px solid #dce6df; }
 .detail-table { min-width: 620px; width: 100%; border-collapse: collapse; font-size: .77rem; font-variant-numeric: tabular-nums; }
 .detail-table th, .detail-table td { padding: 9px 10px; border-bottom: 1px solid #e5ece7; text-align: left; white-space: nowrap; }
@@ -166,11 +169,11 @@ button:disabled { cursor: wait; opacity: .56; }
 .contribution-summary p { margin: 7px 0 0; color: #587068; font-size: .79rem; }
 .summary-actions { display: grid; gap: 8px; }
 .contribute-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-.action-panel, .admin-form { padding: 20px; }
+.action-panel, .admin-form { min-width: 0; padding: 20px; }
 .action-panel h2, .admin-form h2, .admin-list-panel h2, .export-history h2, .audit-panel h2, .current-export h2 { margin: 3px 0 9px; font-size: 1.28rem; letter-spacing: -.025em; }
 .action-panel p { color: #587068; font-size: .84rem; }
-.action-panel form, .admin-form { display: grid; gap: 10px; }
-.action-panel form label, .admin-form label { display: grid; gap: 5px; color: #49655b; font-size: .79rem; font-weight: 700; }
+.action-panel form, .admin-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.action-panel form label, .admin-form label { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 5px; color: #49655b; font-size: .79rem; font-weight: 700; }
 .action-panel form input[type="file"] { width: 100%; padding: 8px 0; font-size: .82rem; }
 .download-button { display: block; margin: 13px 0; }
 .receipt-history, .export-history, .audit-panel { margin-top: 19px; padding: 20px; }

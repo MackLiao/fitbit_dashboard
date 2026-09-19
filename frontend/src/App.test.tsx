@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -17,6 +17,7 @@ function json(payload: unknown, status = 200): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   window.history.replaceState({}, '', '/')
 })
 
@@ -179,5 +180,101 @@ describe('App session routing', () => {
     await waitFor(() => expect(meCalls).toBe(2))
     expect(await screen.findByRole('navigation', { name: 'Research workspace' })).toBeVisible()
     expect(fetch).toHaveBeenCalledWith('/api/invitations/accept', expect.objectContaining({ headers: expect.any(Headers) }))
+  })
+
+  it('keeps sign-in blocked with a retry when server-side sign-out cannot be confirmed', async () => {
+    let logoutAttempts = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) return Promise.resolve(json({
+        id: 'admin-1', email: 'admin@example.test', participant_id: null, csrf_token: 'admin-csrf', roles: [{ role: 'admin', study_id: null, study_code: null }],
+      }))
+      if (target.endsWith('/api/auth/logout')) {
+        logoutAttempts += 1
+        return logoutAttempts === 1 ? Promise.reject(new TypeError('offline')) : Promise.resolve(new Response(null, { status: 204 }))
+      }
+      return Promise.resolve(json([]))
+    }))
+
+    render(<App />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sign-out could not be confirmed')
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Retry sign out' }))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled())
+    expect(logoutAttempts).toBe(2)
+  })
+
+  it('returns a different signed-in account to its retained invitation', async () => {
+    window.history.replaceState({}, '', '/accept-invitation?token=return-to-invitation')
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) return Promise.resolve(json({
+        id: 'admin-1', email: 'admin@example.test', participant_id: null, csrf_token: 'admin-csrf', roles: [{ role: 'admin', study_id: null, study_code: null }],
+      }))
+      if (target.endsWith('/api/auth/logout')) return Promise.resolve(new Response(null, { status: 204 }))
+      if (target.endsWith('/api/auth/login')) return Promise.resolve(json({
+        id: 'researcher-1', email: 'researcher@example.test', participant_id: null, csrf_token: 'researcher-csrf', roles: [{ role: 'researcher', study_id: 'study-1', study_code: 'DEMO' }],
+      }))
+      if (target.endsWith('/api/research/studies/study-1/participants')) return Promise.resolve(json([]))
+      return Promise.resolve(json([]))
+    }))
+
+    render(<App />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Sign out to use another account' }))
+    await user.type(screen.getByLabelText('Email address'), 'researcher@example.test')
+    await user.type(screen.getByLabelText('Password'), 'fieldwork-demo-only')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByRole('heading', { name: 'Accept your invitation' })).toBeVisible()
+    expect(window.location.pathname).toBe('/accept-invitation')
+    expect(screen.getByRole('navigation', { name: 'Research workspace' })).toBeVisible()
+  })
+
+  it('does not save an export response that resolves after sign-out', async () => {
+    window.history.replaceState({}, '', '/research/exports')
+    let resolveDownload: ((response: Response) => void) | undefined
+    const pendingDownload = new Promise<Response>((resolve) => { resolveDownload = resolve })
+    const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+    const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+    const createObjectURL = vi.fn().mockReturnValue('blob:late-export')
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) return Promise.resolve(json({
+        id: 'researcher-1', email: 'researcher@example.test', participant_id: null, csrf_token: 'researcher-csrf', roles: [{ role: 'researcher', study_id: 'study-1', study_code: 'DEMO' }],
+      }))
+      if (target.endsWith('/api/auth/logout')) return Promise.resolve(new Response(null, { status: 204 }))
+      if (target.endsWith('/api/research/exports/export-1/download')) return pendingDownload
+      if (target.endsWith('/api/research/studies/study-1/exports')) return Promise.resolve(json([{
+        id: 'export-1', study_id: 'study-1', requested_start_date: '2026-03-08', requested_end_date: '2026-03-08', measures: ['steps'], resolution: 'daily', participant_count: 1, status: 'succeeded', attempt_count: 1, max_attempts: 3, created_at: '2026-03-08T20:00:00Z', completed_at: '2026-03-08T20:01:00Z', failure_code: null, failure_detail: null, warnings: [], result_counts: {},
+      }]))
+      return Promise.resolve(json([]))
+    }))
+
+    try {
+      render(<App />)
+      const user = userEvent.setup()
+      await user.click(await screen.findByRole('button', { name: 'Download export' }))
+      await user.click(screen.getByRole('button', { name: 'Sign out' }))
+      await screen.findByRole('heading', { name: 'Sign in' })
+      await act(async () => { resolveDownload?.(new Response('private-export', { headers: { 'Content-Type': 'application/zip' } })) })
+
+      expect(createObjectURL).not.toHaveBeenCalled()
+    } finally {
+      if (originalCreateObjectURL) Object.defineProperty(URL, 'createObjectURL', originalCreateObjectURL)
+      else delete (URL as { createObjectURL?: unknown }).createObjectURL
+      if (originalRevokeObjectURL) Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectURL)
+      else delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL
+    }
   })
 })

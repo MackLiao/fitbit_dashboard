@@ -10,12 +10,14 @@ export function InvitationPage({
   onAccept,
   onSignIn,
   onSignOut,
+  embedded = false,
 }: {
   token: string | null
   signedIn: boolean
   onAccept: (password?: string) => Promise<InvitationAcceptance>
   onSignIn: () => void
   onSignOut?: () => void
+  embedded?: boolean
 }) {
   const [password, setPassword] = useState('')
   const [pending, setPending] = useState(false)
@@ -39,9 +41,8 @@ export function InvitationPage({
     }
   }
 
-  return (
-    <main className="auth-page">
-      <section className="auth-card" aria-labelledby="invite-title">
+  const invitation = (
+    <section className="auth-card" aria-labelledby="invite-title">
         <p className="eyebrow">Invitation-only access</p>
         <h1 id="invite-title">Accept your invitation</h1>
         {result ? (
@@ -63,7 +64,8 @@ export function InvitationPage({
             </form>
           </>
         )}
-      </section>
-    </main>
+    </section>
   )
+
+  return embedded ? <section className="auth-page invitation-embedded">{invitation}</section> : <main className="auth-page">{invitation}</main>
 }
