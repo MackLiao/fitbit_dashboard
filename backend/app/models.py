@@ -977,6 +977,9 @@ class SleepSessionRevision(Base):
     raw_contribution_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("raw_contributions.id", ondelete="SET NULL")
     )
+    input_lineage: Mapped[list[dict[str, str | None]]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
     quality_flags: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )

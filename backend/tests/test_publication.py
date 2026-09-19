@@ -34,6 +34,7 @@ from app.models import (
     User,
 )
 from app.normalization import (
+    QUALITY_CONFLICT,
     HeartRateSample,
     NormalizedContribution,
     SleepSession,
@@ -43,6 +44,8 @@ from app.normalization import (
 from app.publication import (
     PublicationAuthorizationError,
     PublicationValidationError,
+    _measurement_digest,
+    _sleep_digest,
     assert_collection_authorized,
     publish_contribution,
     select_current_dataset,
@@ -493,6 +496,288 @@ def test_cross_source_metric_candidates_survive_canonical_source_moves(app, tmp_
         assert select_current_dataset(
             session, participant.id, PartitionMetric.HEART_RATE, moved_day
         )
+
+
+def test_read_context_keeps_cross_date_step_and_heart_rate_peers_suppressed(app, tmp_path) -> None:
+    """A write-window edge must not republish a loser without its canonical peer."""
+
+    storage = PrivateStorage(tmp_path)
+    trigger_day = date(2026, 3, 8)
+    east_day = date(2026, 3, 13)
+    west_day = date(2026, 3, 11)
+    instant = datetime(2026, 3, 12, 6, tzinfo=UTC)
+
+    for count in range(1, 100):
+        east_step = replace(
+            _step(east_day, key="cross-date-step", source="east-step", count=count),
+            start_time_utc=instant,
+            end_time_utc=instant + timedelta(minutes=30),
+            start_offset_seconds=64_800,
+            end_offset_seconds=64_800,
+        )
+        west_step = replace(
+            east_step,
+            source_origin="west-step",
+            local_date=west_day,
+            start_offset_seconds=-64_800,
+            end_offset_seconds=-64_800,
+        )
+        if _measurement_digest(east_step) < _measurement_digest(west_step):
+            break
+    else:  # pragma: no cover - a SHA ordering failure would make the fixture invalid.
+        raise AssertionError("could not construct a canonical east step")
+
+    for bpm in range(60, 160):
+        east_heart_rate = replace(
+            _hr(east_day, key="cross-date-hr", source="east-hr", bpm=bpm),
+            sample_time_utc=instant,
+            offset_seconds=64_800,
+        )
+        west_heart_rate = replace(
+            east_heart_rate,
+            source_origin="west-hr",
+            local_date=west_day,
+            offset_seconds=-64_800,
+        )
+        if _measurement_digest(east_heart_rate) < _measurement_digest(west_heart_rate):
+            break
+    else:  # pragma: no cover - a SHA ordering failure would make the fixture invalid.
+        raise AssertionError("could not construct a canonical east heart-rate sample")
+
+    with app.state.session_factory() as session:
+        study = create_study(session, "SOURCE-WINDOW")
+        user = create_user(session, "source-window@example.test")
+        participant, _ = create_participant(session, user, study, code="P-SOURCE-WINDOW")
+        initial = _claim(session, participant.id, storage, "source-window-initial")
+        publish_contribution(
+            session,
+            storage,
+            initial,
+            _contribution(
+                steps=(east_step, west_step),
+                heart_rate=(east_heart_rate, west_heart_rate),
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        east_steps = select_current_dataset(
+            session, participant.id, PartitionMetric.STEPS, east_day
+        )
+        east_heart_rate = select_current_dataset(
+            session, participant.id, PartitionMetric.HEART_RATE, east_day
+        )
+        assert east_steps is not None and east_heart_rate is not None
+        east_steps_partition_id = east_steps.partition.id
+        east_heart_rate_partition_id = east_heart_rate.partition.id
+        assert (
+            select_current_dataset(session, participant.id, PartitionMetric.STEPS, west_day) is None
+        )
+        assert (
+            select_current_dataset(session, participant.id, PartitionMetric.HEART_RATE, west_day)
+            is None
+        )
+        west_step_identity = session.scalar(
+            select(CurrentObservationIdentity).where(
+                CurrentObservationIdentity.participant_id == participant.id,
+                CurrentObservationIdentity.metric == PartitionMetric.STEPS,
+                CurrentObservationIdentity.source_key == "cross-date-step",
+                CurrentObservationIdentity.local_date == west_day,
+            )
+        )
+        west_heart_rate_identity = session.scalar(
+            select(CurrentObservationIdentity).where(
+                CurrentObservationIdentity.participant_id == participant.id,
+                CurrentObservationIdentity.metric == PartitionMetric.HEART_RATE,
+                CurrentObservationIdentity.source_key == "cross-date-hr",
+                CurrentObservationIdentity.local_date == west_day,
+            )
+        )
+        assert west_step_identity is not None
+        assert west_heart_rate_identity is not None
+        assert west_step_identity.partition_id == east_steps.partition.id
+        assert west_heart_rate_identity.partition_id == east_heart_rate.partition.id
+        unrelated = _claim(session, participant.id, storage, "source-window-unrelated")
+        publish_contribution(
+            session,
+            storage,
+            unrelated,
+            _contribution(
+                steps=(_step(trigger_day, key="unrelated-step", source="unrelated", count=5),),
+                heart_rate=(
+                    _hr(trigger_day, key="unrelated-heart-rate", source="unrelated", bpm=72),
+                ),
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        east_steps = select_current_dataset(
+            session, participant.id, PartitionMetric.STEPS, east_day
+        )
+        east_heart_rate = select_current_dataset(
+            session, participant.id, PartitionMetric.HEART_RATE, east_day
+        )
+        assert east_steps is not None and east_heart_rate is not None
+        assert east_steps.partition.id == east_steps_partition_id
+        assert east_heart_rate.partition.id == east_heart_rate_partition_id
+        west_step_identity = session.scalar(
+            select(CurrentObservationIdentity).where(
+                CurrentObservationIdentity.participant_id == participant.id,
+                CurrentObservationIdentity.metric == PartitionMetric.STEPS,
+                CurrentObservationIdentity.source_key == "cross-date-step",
+                CurrentObservationIdentity.local_date == west_day,
+            )
+        )
+        west_heart_rate_identity = session.scalar(
+            select(CurrentObservationIdentity).where(
+                CurrentObservationIdentity.participant_id == participant.id,
+                CurrentObservationIdentity.metric == PartitionMetric.HEART_RATE,
+                CurrentObservationIdentity.source_key == "cross-date-hr",
+                CurrentObservationIdentity.local_date == west_day,
+            )
+        )
+        assert west_step_identity is not None
+        assert west_heart_rate_identity is not None
+        assert west_step_identity.partition_id == east_steps.partition.id
+        assert west_heart_rate_identity.partition_id == east_heart_rate.partition.id
+        assert (
+            select_current_dataset(session, participant.id, PartitionMetric.STEPS, west_day) is None
+        )
+        assert (
+            select_current_dataset(session, participant.id, PartitionMetric.HEART_RATE, west_day)
+            is None
+        )
+
+
+@pytest.mark.parametrize(
+    ("first_index", "second_index"),
+    [(0, -1), (-1, 0)],
+    ids=("existing-wins", "incoming-wins"),
+)
+def test_same_revision_conflict_keeps_winner_flags_and_input_lineage(
+    app, tmp_path, first_index, second_index
+) -> None:
+    """A source-key conflict remains visible in either arrival order."""
+
+    storage = PrivateStorage(tmp_path)
+    day = date(2026, 3, 8)
+    steps = sorted(
+        (_step(day, key="same-step", count=count) for count in range(1, 20)),
+        key=_measurement_digest,
+    )
+    heart_rate = sorted(
+        (_hr(day, key="same-heart-rate", bpm=bpm) for bpm in range(60, 100)),
+        key=_measurement_digest,
+    )
+    sleep = sorted(
+        (
+            _sleep(day, key="same-sleep", summary={"asleep_minutes": asleep_minutes})
+            for asleep_minutes in range(400, 440)
+        ),
+        key=_sleep_digest,
+    )
+    first_step, second_step = steps[first_index], steps[second_index]
+    first_heart_rate, second_heart_rate = heart_rate[first_index], heart_rate[second_index]
+    first_sleep, second_sleep = sleep[first_index], sleep[second_index]
+    expected_step, expected_heart_rate, expected_sleep = steps[0], heart_rate[0], sleep[0]
+
+    with app.state.session_factory() as session:
+        study = create_study(session, "SAME-REVISION-CONFLICT")
+        user = create_user(session, "same-revision-conflict@example.test")
+        participant, _ = create_participant(session, user, study, code="P-SAME-REVISION-CONFLICT")
+        first = _claim(session, participant.id, storage, "same-revision-first")
+        publish_contribution(
+            session,
+            storage,
+            first,
+            _contribution(
+                steps=(first_step,),
+                heart_rate=(first_heart_rate,),
+                sleep=(first_sleep,),
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        first_raw_id = first.job.raw_contribution_id
+        session.commit()
+
+    with app.state.session_factory() as session:
+        second = _claim(session, participant.id, storage, "same-revision-second")
+        publish_contribution(
+            session,
+            storage,
+            second,
+            _contribution(
+                # Each metric also sees the same-key/equal-revision disagreement
+                # within one contribution before it meets the existing winner.
+                steps=(first_step, second_step),
+                heart_rate=(first_heart_rate, second_heart_rate),
+                sleep=(first_sleep, second_sleep),
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        second_raw_id = second.job.raw_contribution_id
+        session.commit()
+
+    with app.state.session_factory() as session:
+        selected_steps = select_current_dataset(session, participant.id, PartitionMetric.STEPS, day)
+        selected_heart_rate = select_current_dataset(
+            session, participant.id, PartitionMetric.HEART_RATE, day
+        )
+        assert selected_steps is not None and selected_heart_rate is not None
+        assert selected_steps.summary.value_integer == expected_step.count
+        assert selected_heart_rate.summary.value_decimal == Decimal(
+            expected_heart_rate.beats_per_minute
+        )
+        assert selected_steps.summary.conflict_count == 1
+        assert selected_heart_rate.summary.conflict_count == 1
+        step_row = storage.read_steps(selected_steps.partition.relative_path)[0]
+        heart_rate_row = storage.read_heart_rate(selected_heart_rate.partition.relative_path)[0]
+        assert step_row.quality_flags & QUALITY_CONFLICT
+        assert heart_rate_row.quality_flags & QUALITY_CONFLICT
+        expected_lineage = {
+            (ProvenanceKind.UPLOAD.value, str(first_raw_id)),
+            (ProvenanceKind.UPLOAD.value, str(second_raw_id)),
+        }
+        assert set(step_row.input_lineage) == expected_lineage
+        assert set(heart_rate_row.input_lineage) == expected_lineage
+
+        selected_sleep = select_current_sleep_sessions(session, participant.id, day)
+        assert len(selected_sleep) == 1
+        assert selected_sleep[0].session.summary == expected_sleep.summary
+        assert selected_sleep[0].conflict is True
+        assert set(selected_sleep[0].input_lineage) == expected_lineage
+        sleep_summary = session.scalar(
+            select(DailySummaryRevision)
+            .join(
+                CurrentDailySummary,
+                CurrentDailySummary.summary_revision_id == DailySummaryRevision.id,
+            )
+            .where(
+                CurrentDailySummary.participant_id == participant.id,
+                DailySummaryRevision.metric == MetricName.SLEEP,
+                DailySummaryRevision.local_date == day,
+            )
+        )
+        assert sleep_summary is not None
+        assert sleep_summary.value_decimal == Decimal(expected_sleep.summary["asleep_minutes"])
+        assert sleep_summary.conflict_count == 1
+        revisions = list(
+            session.scalars(
+                select(SleepSessionRevision)
+                .where(
+                    SleepSessionRevision.participant_id == participant.id,
+                    SleepSessionRevision.source_key == "same-sleep",
+                )
+                .order_by(SleepSessionRevision.revision)
+            )
+        )
+        assert len(revisions) == 2
+        assert revisions[0].quality_flags == 0
+        assert revisions[1].quality_flags & QUALITY_CONFLICT
+        assert revisions[1].summary == expected_sleep.summary
 
 
 def test_cross_source_conflict_loser_is_indexed_before_its_winner_moves(app, tmp_path) -> None:

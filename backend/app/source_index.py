@@ -88,7 +88,12 @@ def load_candidate_identities(
     metric: PartitionMetric,
     candidate_dates: set[date],
 ) -> list[CurrentObservationIdentity]:
-    """Lock the bounded local-date window of current source candidates."""
+    """Lock the bounded local-date window of current source candidates.
+
+    The SQL cap deliberately applies before materializing ORM rows.  A malformed
+    wide import must fail predictably rather than allocate an unbounded Python
+    list before the reconciliation limit can be checked.
+    """
 
     if not candidate_dates:
         return []
@@ -101,6 +106,8 @@ def load_candidate_identities(
                 CurrentObservationIdentity.metric == metric,
                 CurrentObservationIdentity.local_date.in_(sorted(candidate_dates)),
             )
+            .order_by(CurrentObservationIdentity.id)
+            .limit(MAX_RECONCILIATION_SOURCE_ROWS + 1)
             .with_for_update()
         )
     )

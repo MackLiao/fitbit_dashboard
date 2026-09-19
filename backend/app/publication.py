@@ -53,6 +53,7 @@ from app.normalization import (
     InputLineage,
     NormalizedContribution,
     SleepSession,
+    SleepStage,
     StepInterval,
 )
 from app.source_index import (
@@ -382,9 +383,28 @@ def _publish_metric(
         return 0, 0
     _validate_metric_rows(metric, _group_metric_rows(incoming))
     direct_identities = _load_identities(db, participant_id, metric, incoming)
-    accepted, deduplicated = _select_metric_candidates(incoming, direct_identities)
-    candidate_dates = {row.local_date for row in incoming}
-    candidate_dates.update(identity.local_date for identity in direct_identities.values())
+    try:
+        existing_source_rows = {
+            (row.source_origin, row.source_key): row
+            for row in read_current_source_rows(
+                db,
+                storage,
+                metric=metric,
+                identities=list(direct_identities.values()),
+                measurement_digest=_measurement_digest,
+            )
+        }
+    except SourceIndexError as error:
+        raise PublicationValidationError(str(error)) from error
+    accepted, deduplicated = _select_metric_candidates(
+        incoming,
+        direct_identities,
+        existing_source_rows,
+    )
+    seed_dates = {row.local_date for row in incoming}
+    # Capture an old source date before persist_source_candidates moves its
+    # identity.  A replacement can make an unchanged peer visible there.
+    seed_dates.update(identity.local_date for identity in direct_identities.values())
 
     try:
         persist_source_candidates(
@@ -398,13 +418,13 @@ def _publish_metric(
             identities=direct_identities,
             measurement_digest=_measurement_digest,
         )
-        candidate_dates.update(row.local_date for row in accepted)
-        candidate_dates.update(_nearby_dates(candidate_dates))
+        seed_dates.update(row.local_date for row in accepted)
+        write_dates, context_dates = _reconciliation_dates(seed_dates)
         identities = load_candidate_identities(
             db,
             participant_id=participant_id,
             metric=metric,
-            candidate_dates=candidate_dates,
+            candidate_dates=context_dates,
         )
         source_rows = read_current_source_rows(
             db,
@@ -417,11 +437,18 @@ def _publish_metric(
         raise PublicationValidationError(str(error)) from error
     reconciled, canonical_deduplicated = _canonicalize_metric(metric, source_rows)
     _validate_metric_rows(metric, reconciled)
-    current_pointers = _load_current_pointers(db, participant_id, metric, candidate_dates)
+    current_pointers = _load_current_pointers(db, participant_id, metric, write_dates)
+    context_pointers = _load_current_pointers(
+        db,
+        participant_id,
+        metric,
+        context_dates - write_dates,
+        lock=False,
+    )
     original_rows = _read_current_rows(db, storage, metric, current_pointers)
     changed_dates = {
         local_day
-        for local_day in set(original_rows).union(reconciled)
+        for local_day in write_dates
         if _row_sequence_digest(metric, original_rows.get(local_day, ()))
         != _row_sequence_digest(metric, reconciled.get(local_day, ()))
     }
@@ -479,7 +506,8 @@ def _publish_metric(
         identities,
         reconciled,
         published_by_date,
-        current_pointers,
+        {**context_pointers, **current_pointers},
+        write_dates,
     )
     return len(published_by_date), deduplicated + canonical_deduplicated
 
@@ -516,6 +544,8 @@ def _load_current_pointers(
     participant_id: uuid.UUID,
     metric: PartitionMetric,
     candidate_dates: set[date],
+    *,
+    lock: bool = True,
 ) -> dict[date, CurrentDatasetPartition]:
     if not candidate_dates:
         return {}
@@ -527,8 +557,9 @@ def _load_current_pointers(
             CurrentDatasetPartition.metric == metric,
             CurrentDatasetPartition.local_date.in_(sorted(candidate_dates)),
         )
-        .with_for_update()
     )
+    if lock:
+        statement = statement.with_for_update()
     return {pointer.local_date: pointer for pointer in db.scalars(statement)}
 
 
@@ -562,6 +593,7 @@ def _read_current_rows(
 def _select_metric_candidates(
     incoming: Sequence[StepInterval] | Sequence[HeartRateSample],
     existing: dict[tuple[str, str], CurrentObservationIdentity],
+    existing_source_rows: dict[tuple[str, str], StepInterval | HeartRateSample],
 ) -> tuple[list[StepInterval] | list[HeartRateSample], int]:
     """Select one authoritative input version per logical source key.
 
@@ -596,8 +628,14 @@ def _select_metric_candidates(
         if _measurement_digest(candidate) == _measurement_digest(prior):
             deduplicated += 1
             continue
-        winner, _ = _deterministic_winner(prior, candidate)
-        selected[key] = replace(winner, quality_flags=winner.quality_flags | QUALITY_CONFLICT)
+        winner, loser = _deterministic_winner(prior, candidate)
+        selected[key] = _with_lineage(
+            winner,
+            _source_reference(loser),
+            conflict=True,
+            additional_input_lineage=loser.input_lineage,
+            additional_quality_flags=loser.quality_flags,
+        )
         deduplicated += 1
 
     accepted: list[StepInterval | HeartRateSample] = []
@@ -611,14 +649,41 @@ def _select_metric_candidates(
             continue
         candidate_digest = _measurement_digest(candidate)
         if candidate_digest == identity.semantic_digest:
+            if candidate.quality_flags & QUALITY_CONFLICT:
+                existing_row = existing_source_rows.get(key)
+                if existing_row is None:
+                    raise PublicationValidationError(
+                        "current source metadata is missing its snapshot payload; "
+                        "re-import the data"
+                    )
+                accepted.append(
+                    _with_lineage(
+                        existing_row,
+                        _source_reference(candidate),
+                        conflict=True,
+                        additional_input_lineage=candidate.input_lineage,
+                        additional_quality_flags=candidate.quality_flags,
+                    )
+                )
+                continue
             deduplicated += 1
             continue
-        if candidate_digest < identity.semantic_digest:
-            accepted.append(
-                replace(candidate, quality_flags=candidate.quality_flags | QUALITY_CONFLICT)
+        existing_row = existing_source_rows.get(key)
+        if existing_row is None:
+            raise PublicationValidationError(
+                "current source metadata is missing its snapshot payload; re-import the data"
             )
-        else:
-            deduplicated += 1
+        winner, loser = _deterministic_winner(existing_row, candidate)
+        accepted.append(
+            _with_lineage(
+                winner,
+                _source_reference(loser),
+                conflict=True,
+                additional_input_lineage=loser.input_lineage,
+                additional_quality_flags=loser.quality_flags,
+            )
+        )
+        deduplicated += 1
     return accepted, deduplicated
 
 
@@ -654,8 +719,14 @@ def _link_current_source_identities(
     reconciled: dict[date, list[StepInterval] | list[HeartRateSample]],
     published_by_date: dict[date, DatasetPartition],
     current_pointers: dict[date, CurrentDatasetPartition],
+    write_dates: set[date],
 ) -> None:
-    """Point every current source candidate at the canonical partition it informs."""
+    """Update source links for canonical groups that touch the write window.
+
+    Read-context dates are deliberately not promoted to writes.  Their existing
+    links must survive an unrelated publication that merely needs them to avoid
+    resurrecting a suppressed peer at the edge of the write window.
+    """
 
     partitions_by_date = {
         local_day: partition.id for local_day, partition in published_by_date.items()
@@ -668,18 +739,27 @@ def _link_current_source_identities(
         }
     )
     canonical_partitions: dict[str, uuid.UUID] = {}
+    identity_dates = {
+        f"{identity.source_origin}:{identity.source_key}": identity.local_date
+        for identity in identities
+    }
     for local_day, rows in reconciled.items():
         partition_id = partitions_by_date.get(local_day)
         if partition_id is None:
             continue
         for row in rows:
-            canonical_partitions[_source_reference(row)] = partition_id
-            for source_reference in row.lineage:
+            source_references = {_source_reference(row), *row.lineage}
+            if not any(
+                identity_dates.get(source_reference) in write_dates
+                for source_reference in source_references
+            ):
+                continue
+            for source_reference in source_references:
                 canonical_partitions[source_reference] = partition_id
     for identity in identities:
-        identity.partition_id = canonical_partitions.get(
-            f"{identity.source_origin}:{identity.source_key}"
-        )
+        partition_id = canonical_partitions.get(f"{identity.source_origin}:{identity.source_key}")
+        if partition_id is not None:
+            identity.partition_id = partition_id
 
 
 def _resolve_step_overlaps(rows: list[StepInterval]) -> tuple[list[StepInterval], int]:
@@ -706,6 +786,7 @@ def _resolve_step_overlaps(rows: list[StepInterval]) -> tuple[list[StepInterval]
                 _source_reference(loser),
                 conflict=False,
                 additional_input_lineage=loser.input_lineage,
+                additional_quality_flags=loser.quality_flags,
             )
             deduplicated += 1
             continue
@@ -716,6 +797,7 @@ def _resolve_step_overlaps(rows: list[StepInterval]) -> tuple[list[StepInterval]
                 _source_reference(loser),
                 conflict=True,
                 additional_input_lineage=loser.input_lineage,
+                additional_quality_flags=loser.quality_flags,
             )
             deduplicated += 1
             continue
@@ -748,6 +830,7 @@ def _resolve_heart_rate_collisions(
             _source_reference(loser),
             conflict=not equivalent,
             additional_input_lineage=loser.input_lineage,
+            additional_quality_flags=loser.quality_flags,
         )
         deduplicated += 1
     return resolved, deduplicated
@@ -904,16 +987,18 @@ def _publish_sleep_sessions(
         if existing is not None:
             if candidate.source_revision < existing.source_revision:
                 continue
-            if (
-                candidate.source_revision == existing.source_revision
-                and candidate_digest == existing.semantic_digest
-            ):
-                continue
-            if (
-                candidate.source_revision == existing.source_revision
-                and candidate_digest > existing.semantic_digest
-            ):
-                continue
+            if candidate.source_revision == existing.source_revision:
+                if (
+                    candidate_digest == existing.semantic_digest
+                    and not candidate.quality_flags & QUALITY_CONFLICT
+                ):
+                    continue
+                existing_candidate = _sleep_session_from_revision(existing)
+                if candidate_digest == existing.semantic_digest:
+                    candidate = _with_sleep_conflict_lineage(existing_candidate, candidate)
+                else:
+                    winner, loser = _deterministic_sleep_winner(existing_candidate, candidate)
+                    candidate = _with_sleep_conflict_lineage(winner, loser)
         accepted.append((candidate, pointer, existing))
 
     # A replacement may move a source session far away.  Load exact peers of
@@ -932,6 +1017,8 @@ def _publish_sleep_sessions(
     published = 0
     for candidate, pointer, existing in accepted:
         candidate_digest = _sleep_digest(candidate)
+        input_lineage = _canonical_input_lineage(candidate.input_lineage)
+        session_provenance = _provenance_from_input_lineage(input_lineage, fallback=provenance)
         exact_intervals_for_candidate = {
             (candidate.start_time_utc, candidate.end_time_utc),
         }
@@ -962,13 +1049,10 @@ def _publish_sleep_sessions(
             processed=candidate.processed,
             stages_status=SleepStagesStatus(candidate.stages_status),
             summary=candidate.summary,
-            provenance=provenance,
-            raw_contribution_id=job.raw_contribution_id,
-            quality_flags=(
-                QUALITY_CONFLICT
-                if existing is not None and candidate.source_revision == existing.source_revision
-                else 0
-            ),
+            provenance=session_provenance,
+            raw_contribution_id=_single_raw_contribution_id(input_lineage),
+            input_lineage=_input_lineage_metadata(input_lineage),
+            quality_flags=candidate.quality_flags,
         )
         db.add(session_revision)
         db.flush()
@@ -1016,10 +1100,12 @@ def _select_sleep_candidates(incoming: Sequence[SleepSession]) -> list[SleepSess
         if candidate.source_revision > existing.source_revision:
             selected[key] = candidate
             continue
-        if candidate.source_revision == existing.source_revision and _sleep_digest(
-            candidate
-        ) < _sleep_digest(existing):
-            selected[key] = candidate
+        if candidate.source_revision < existing.source_revision:
+            continue
+        if _sleep_digest(candidate) == _sleep_digest(existing):
+            continue
+        winner, loser = _deterministic_sleep_winner(existing, candidate)
+        selected[key] = _with_sleep_conflict_lineage(winner, loser)
     return sorted(
         selected.values(),
         key=lambda item: (
@@ -1029,6 +1115,94 @@ def _select_sleep_candidates(incoming: Sequence[SleepSession]) -> list[SleepSess
             _sleep_digest(item),
         ),
     )
+
+
+def _sleep_session_from_revision(revision: SleepSessionRevision) -> SleepSession:
+    """Materialize an immutable current revision for a conflict metadata successor."""
+
+    return SleepSession(
+        start_time_utc=revision.start_time_utc,
+        end_time_utc=revision.end_time_utc,
+        start_offset_seconds=revision.start_offset_seconds,
+        end_offset_seconds=revision.end_offset_seconds,
+        end_local_date=revision.end_local_date,
+        sleep_type=revision.sleep_type.value,
+        processed=revision.processed,
+        stages_status=revision.stages_status.value,
+        source_key=revision.source_key,
+        source_revision=revision.source_revision,
+        source_origin=revision.source_origin,
+        stages=tuple(
+            SleepStage(
+                start_time_utc=stage.start_time_utc,
+                end_time_utc=stage.end_time_utc,
+                start_offset_seconds=stage.start_offset_seconds,
+                end_offset_seconds=stage.end_offset_seconds,
+                stage_type=stage.stage_type,
+            )
+            for stage in sorted(revision.stages, key=lambda stage: stage.position)
+        ),
+        summary=dict(revision.summary) if revision.summary is not None else None,
+        input_lineage=_sleep_revision_input_lineage(revision),
+        quality_flags=revision.quality_flags,
+    )
+
+
+def _deterministic_sleep_winner(
+    first: SleepSession, second: SleepSession
+) -> tuple[SleepSession, SleepSession]:
+    first_key = (
+        _sleep_digest(first),
+        _input_lineage_sequence_key(first.input_lineage),
+        first.source_origin,
+        first.source_key,
+    )
+    second_key = (
+        _sleep_digest(second),
+        _input_lineage_sequence_key(second.input_lineage),
+        second.source_origin,
+        second.source_key,
+    )
+    return (first, second) if first_key <= second_key else (second, first)
+
+
+def _with_sleep_conflict_lineage(winner: SleepSession, loser: SleepSession) -> SleepSession:
+    """Produce a new immutable-current candidate without changing an old revision."""
+
+    return replace(
+        winner,
+        input_lineage=_canonical_input_lineage((*winner.input_lineage, *loser.input_lineage)),
+        quality_flags=winner.quality_flags | loser.quality_flags | QUALITY_CONFLICT,
+    )
+
+
+def _sleep_revision_input_lineage(revision: SleepSessionRevision) -> InputLineage:
+    """Read stored lineage, falling back to the pre-lineage revision shape."""
+
+    metadata = revision.input_lineage
+    if metadata == []:
+        return (
+            (
+                revision.provenance.value,
+                str(revision.raw_contribution_id) if revision.raw_contribution_id else None,
+            ),
+        )
+    if not isinstance(metadata, list):
+        raise PublicationValidationError("sleep revision has malformed input lineage")
+    entries: list[tuple[str, str | None]] = []
+    for item in metadata:
+        if not isinstance(item, dict):
+            raise PublicationValidationError("sleep revision has malformed input lineage")
+        provenance = item.get("provenance")
+        raw_contribution_id = item.get("raw_contribution_id")
+        if not isinstance(provenance, str) or (
+            raw_contribution_id is not None and not isinstance(raw_contribution_id, str)
+        ):
+            raise PublicationValidationError("sleep revision has malformed input lineage")
+        entries.append((provenance, raw_contribution_id))
+    if not entries:
+        raise PublicationValidationError("sleep revision has malformed input lineage")
+    return _canonical_input_lineage(entries)
 
 
 def _load_relevant_current_sleep_sessions(
@@ -1262,11 +1436,9 @@ def select_current_sleep_sessions(
         if chosen.end_local_date != local_day:
             continue
         lineage = _canonical_input_lineage(
-            (
-                revision.provenance.value,
-                str(revision.raw_contribution_id) if revision.raw_contribution_id else None,
-            )
+            input_item
             for revision in revisions
+            for input_item in _sleep_revision_input_lineage(revision)
         )
         conflict = len({revision.semantic_digest for revision in revisions}) > 1 or any(
             revision.quality_flags & QUALITY_CONFLICT for revision in revisions
@@ -1282,11 +1454,14 @@ def select_current_sleep_sessions(
     return selections
 
 
-def _sleep_revision_sort_key(revision: SleepSessionRevision) -> tuple[str, str, str, str]:
+def _sleep_revision_sort_key(
+    revision: SleepSessionRevision,
+) -> tuple[str, tuple[tuple[str, str], ...], str, str, str]:
     return (
         revision.semantic_digest,
-        revision.provenance.value,
-        str(revision.raw_contribution_id or ""),
+        _input_lineage_sequence_key(_sleep_revision_input_lineage(revision)),
+        revision.source_origin,
+        revision.source_key,
         str(revision.id),
     )
 
@@ -1589,9 +1764,12 @@ def _with_lineage(
     *,
     conflict: bool,
     additional_input_lineage: InputLineage = (),
+    additional_quality_flags: int = 0,
 ) -> StepInterval | HeartRateSample:
     lineage = tuple(sorted({*row.lineage, _source_reference(row), additional}))
-    quality_flags = row.quality_flags | (QUALITY_CONFLICT if conflict else 0)
+    quality_flags = (
+        row.quality_flags | additional_quality_flags | (QUALITY_CONFLICT if conflict else 0)
+    )
     return replace(
         row,
         lineage=lineage,
@@ -1651,6 +1829,22 @@ def _single_raw_contribution_id(input_lineage: InputLineage) -> uuid.UUID | None
         raise PublicationValidationError(
             "observation has malformed raw contribution lineage"
         ) from error
+
+
+def _reconciliation_dates(seed_dates: set[date]) -> tuple[set[date], set[date]]:
+    """Return fixed write and read-context windows for metric reconciliation.
+
+    A source move can affect its old and new dates, plus any physical peer up
+    to three local dates away (36-hour duration and +/-18-hour offsets).  The
+    second, read-only halo completes groups touching those write dates without
+    recursively promoting a context edge into a new write window.
+    """
+
+    write_dates = set(seed_dates)
+    write_dates.update(_nearby_dates(seed_dates))
+    context_dates = set(write_dates)
+    context_dates.update(_nearby_dates(write_dates))
+    return write_dates, context_dates
 
 
 def _nearby_dates(dates: set[date]) -> set[date]:

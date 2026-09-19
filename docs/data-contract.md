@@ -149,6 +149,13 @@ date's current summary is removed; when that canonical source later moves, the
 formerly hidden peer date is rebuilt together with its summary. Equal timestamps
 alone are not a source logical identity.
 
+The same logical source key and revision can also disagree. Fieldwork retains
+the deterministic semantic winner, marks it conflicted, and merges both input
+lineages regardless of arrival order. Step and heart-rate source snapshots are
+repointed to that winner. Sleep creates a new immutable successor revision with
+the selected full session/stage payload and merged lineage; it never changes an
+older sleep revision in place.
+
 Heart-rate daily mean is `sum(recorded bpm) / observed sample count`: every
 observed sample has equal weight, and it is never substituted with resting HR.
 The sleep daily value is decimal minutes asleep, while `observed_count` is the
@@ -195,13 +202,14 @@ Publishing raw data for the same date/metric replaces that demo-only current
 summary atomically.
 
 To keep reconciliation bounded, Fieldwork indexes current source logical
-identities and loads only their source snapshots plus three neighboring local
-dates. The 36-hour interval cap and ±18-hour offset cap make this sufficient
-for physical overlap checks; it is not a whole-participant reconciliation pass.
-There is a 200,000 current-source-row cap per publication window. Native raw
-history across a full three-year participant record has not been benchmarked;
-the planned three-year demo history remains daily-only except for selected raw
-windows.
+identities. It writes only direct old/new source dates and their three-neighbor
+impact window, while loading one additional three-neighbor read-only context
+halo to complete every physical group touching those writes. The 36-hour
+interval cap and ±18-hour offset cap make this sufficient without recursively
+expanding into a whole-participant pass. There is a 200,000 current-source-row
+SQL-capped limit per publication context. Native raw history across a full
+three-year participant record has not been benchmarked; the planned three-year
+demo history remains daily-only except for selected raw windows.
 
 ## Provider boundary
 
