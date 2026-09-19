@@ -78,7 +78,7 @@
 
 - [x] Stage 1 implementation (a6f089a, e5efa7d, 60c48db; 27 PostgreSQL tests; whole-backend Ruff and format pass)
 - [x] Stage 1 spec / quality reviews (independent Astra approvals; concurrent consent/sharing/withdrawal regression fixed and re-reviewed)
-- [ ] Stage 2 implementation / spec / quality
+- [x] Stage 2 implementation / spec / quality (a852ba0; 97 PostgreSQL tests; independent specification and quality approvals)
 - [ ] Stage 3 implementation / spec / quality
 - [ ] Stage 4 implementation / spec / quality
 - [ ] Stage 5 implementation / spec / quality

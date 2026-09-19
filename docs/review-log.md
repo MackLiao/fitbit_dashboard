@@ -55,5 +55,16 @@ rate, and immutable sleep successors.
 
 Specification review approved `7187f48` after independently running 84 backend
 tests and eight reviewer reproductions, with migrations through `0005`, Ruff,
-formatting, and diff checks passing. A fresh independent quality review is
-underway. Later stages must use the corrected publication and query boundaries.
+formatting, and diff checks passing.
+
+The fresh quality review reproduced three further defects: permanently stopped
+scheduling after sharing resumed, incomplete source-reference merging when a
+third conflicting source won, and corrupt ZIP members being retried as internal
+failures. Corrections in `004017e` preserve bounded authorization rechecks and
+disconnect races, merge all source references, and classify malformed archives
+as controlled terminal failures. A final correction in `a852ba0` restricts the
+synthetic format to stored/deflated members and handles JSON nesting overflow.
+
+Quality review approved `a852ba0` after independently running 97 backend tests
+and six reviewer/parent regressions. Stage 2 specification and quality gates are
+complete. Later stages must preserve these publication and query boundaries.
