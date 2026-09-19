@@ -23,6 +23,7 @@ def _raw_contribution(session, participant_id, *, digest: str) -> RawContributio
         relative_path=f"raw/{digest}.zip",
         source_label="fixture",
         parser_version="fitbit-research-export/v1",
+        is_synthetic=True,
     )
     session.add(contribution)
     session.flush()

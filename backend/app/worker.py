@@ -94,7 +94,15 @@ def process_claimed_job(
                 record_count,
             )
         else:
-            _record_import_count(session_factory, claim, record_count)
+            # `parse_synthetic_archive` accepts only manifest.synthetic=true.
+            # API writers assign the field before enqueueing, while a legacy or
+            # direct queued archive receives this verified classification here.
+            _record_import_count(
+                session_factory,
+                claim,
+                record_count,
+                is_synthetic=True,
+            )
         _heartbeat(session_factory, claim)
         with session_factory() as db:
             try:
@@ -425,6 +433,7 @@ def _attach_source_raw_contribution(
                     relative_path=stored.relative_path,
                     source_label=source_label,
                     parser_version="fitbit-research-export/v1",
+                    is_synthetic=connection.provider == SourceProvider.MOCK,
                     record_count=record_count,
                 )
                 db.add(existing)
@@ -439,7 +448,11 @@ def _attach_source_raw_contribution(
 
 
 def _record_import_count(
-    session_factory: sessionmaker[OrmSession], claim: ClaimedJob, record_count: int
+    session_factory: sessionmaker[OrmSession],
+    claim: ClaimedJob,
+    record_count: int,
+    *,
+    is_synthetic: bool,
 ) -> None:
     with session_factory() as db:
         try:
@@ -454,6 +467,12 @@ def _record_import_count(
             )
             if raw is None:
                 raise PublicationValidationError("Import raw contribution is unavailable.")
+            if raw.is_synthetic is None:
+                raw.is_synthetic = is_synthetic
+            elif raw.is_synthetic is not is_synthetic:
+                raise PublicationValidationError(
+                    "Import raw contribution classification conflicts with its verified archive."
+                )
             raw.record_count = record_count
             db.commit()
         except Exception:

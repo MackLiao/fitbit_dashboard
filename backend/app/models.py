@@ -591,6 +591,11 @@ class RawContribution(Base):
     relative_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     source_label: Mapped[str] = mapped_column(String(240), nullable=False)
     parser_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    # This is intentionally distinct from `kind`: an upload is an acquisition
+    # path, while the archive content may be synthetic or eventually real. A
+    # legacy queued archive can remain unclassified only until its manifest is
+    # verified by the worker; it cannot be published or exported while unknown.
+    is_synthetic: Mapped[bool | None] = mapped_column(Boolean)
     record_count: Mapped[int | None] = mapped_column(Integer)
     received_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
@@ -1224,6 +1229,7 @@ class ExportInputRevision(Base):
     input_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     input_provenance: Mapped[str] = mapped_column(String(30), nullable=False)
     synthetic_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_lineage: Mapped[list[dict[str, str | bool]]] = mapped_column(JSON, nullable=False)
     row_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )

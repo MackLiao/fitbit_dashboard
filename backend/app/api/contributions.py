@@ -186,6 +186,7 @@ async def queue_upload(
         relative_path=stored.relative_path,
         source_label="uploaded-synthetic-archive",
         parser_version="fitbit-research-export/v1",
+        is_synthetic=True,
         received_by_user_id=auth.user.id,
     )
     db.add(raw)

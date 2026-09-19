@@ -104,3 +104,55 @@ def test_research_and_patient_daily_routes_are_no_store_and_enforce_scope(app, c
     own_range = client.get("/api/patient/data/available-range", headers=patient_headers)
     assert own_range.status_code == 200, own_range.text
     assert own_range.headers["cache-control"] == "no-store"
+
+
+def test_research_and_patient_comparison_expose_calculation_input_metadata(app, client) -> None:
+    local_day = date(2025, 2, 3)
+    with app.state.session_factory() as db:
+        study = create_study(db, "APICOMPARISON")
+        researcher = create_user(db, "researcher-api-comparison@example.test")
+        patient = create_user(db, "patient-api-comparison@example.test")
+        grant_researcher(db, researcher, study)
+        participant, _ = create_participant(db, patient, study, code="P-APICOMPARISON")
+        publish_demo_daily_summary(
+            db,
+            participant.id,
+            MetricName.STEPS,
+            local_day,
+            value_integer=12,
+            observed_count=1,
+        )
+        db.commit()
+
+    params = {
+        "start_date": local_day.isoformat(),
+        "end_date": local_day.isoformat(),
+        "metrics": MetricName.STEPS.value,
+    }
+    researcher_headers = login(client, researcher.email, PASSWORD)
+    researcher_response = client.get(
+        f"/api/research/studies/{study.id}/comparison",
+        headers=researcher_headers,
+        params={**params, "participant_ids": str(participant.id)},
+    )
+    assert researcher_response.status_code == 200, researcher_response.text
+    assert researcher_response.headers["cache-control"] == "no-store"
+
+    client.post("/api/auth/logout", headers=researcher_headers)
+    patient_headers = login(client, patient.email, PASSWORD)
+    patient_response = client.get(
+        "/api/patient/data/comparison",
+        headers=patient_headers,
+        params=params,
+    )
+    assert patient_response.status_code == 200, patient_response.text
+    assert patient_response.headers["cache-control"] == "no-store"
+
+    for response in (researcher_response, patient_response):
+        row = response.json()[0]
+        assert row["units"] == "steps"
+        assert row["time_basis"] == "participant local calendar date"
+        assert row["provenance"] == ["demo_summary"]
+        assert row["synthetic_status"] == "synthetic"
+        assert "available daily records" in row["observation_availability"]
+        assert "value_days" in row["missing_convention"]

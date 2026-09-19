@@ -46,6 +46,7 @@ EmailAddress = Annotated[
     BeforeValidator(_validate_email),
     WithJsonSchema({"type": "string", "format": "email"}),
 ]
+SyntheticStatus = Literal["synthetic", "non_synthetic", "mixed"]
 
 
 class APIModel(BaseModel):
@@ -370,6 +371,11 @@ class DescriptiveComparisonResponse(APIModel):
     value_decimal: Decimal | None
     session_count: int | None
     aggregation: str
+    units: str
+    provenance: list[str]
+    synthetic_status: SyntheticStatus
+    time_basis: str
+    observation_availability: str
     missing_convention: str
 
 
@@ -438,7 +444,8 @@ class SleepSessionResponse(APIModel):
     stages_status: str
     asleep_minutes: Decimal | None
     provenance: str
-    synthetic: bool
+    synthetic: bool | None
+    synthetic_status: SyntheticStatus
     stages: list[SleepStageResponse]
 
 

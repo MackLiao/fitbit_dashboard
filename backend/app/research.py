@@ -37,6 +37,7 @@ from app.models import (
 )
 from app.publication import (
     PublicationValidationError,
+    resolve_source_lineage_metadata,
     select_current_dataset,
     select_current_sleep_session_index_range,
     select_current_sleep_sessions_range,
@@ -51,6 +52,7 @@ MAX_INTRADAY_POINTS = 10_000
 MAX_COMPARISON_PARTICIPANTS = 100
 MAX_COHORT_DATE_COVERAGE_CELLS = 50_000
 MAX_SLEEP_INDEX_ROWS = 50_000
+COMPARISON_LINEAGE_BATCH_SIZE = 1_000
 HEART_RATE_COMPARISON_AGGREGATION = (
     "unweighted arithmetic mean of available daily means; not resting heart rate"
 )
@@ -147,6 +149,8 @@ class DescriptiveComparison:
     value_decimal: Decimal | None
     session_count: int | None
     aggregation: str
+    provenance: tuple[str, ...]
+    synthetic_status: str
 
 
 @dataclass(frozen=True)
@@ -205,7 +209,8 @@ class SleepSessionDetail:
     stages_status: str
     asleep_minutes: Decimal | None
     provenance: str
-    synthetic: bool
+    synthetic: bool | None
+    synthetic_status: str
     stages: tuple[SleepStageDetail, ...]
 
 
@@ -613,6 +618,13 @@ def descriptive_comparison(
             session_count_value_days,
         ) in summary_rows
     }
+    lineage_by_summary = _comparison_lineage_metadata(
+        db,
+        participant_ids=participant_ids,
+        start_date=start_date,
+        end_date=end_date,
+        metrics=selected_metrics,
+    )
     result: list[DescriptiveComparison] = []
     for participant in participants:
         for metric in selected_metrics:
@@ -666,8 +678,78 @@ def descriptive_comparison(
                     value_decimal=value_decimal,
                     session_count=sessions,
                     aggregation=aggregation,
+                    provenance=lineage_by_summary[(participant.id, metric)][0],
+                    synthetic_status=lineage_by_summary[(participant.id, metric)][1],
                 )
             )
+    return result
+
+
+def _comparison_lineage_metadata(
+    db: OrmSession,
+    *,
+    participant_ids: tuple[uuid.UUID, ...],
+    start_date: date,
+    end_date: date,
+    metrics: tuple[MetricName, ...],
+) -> dict[tuple[uuid.UUID, MetricName], tuple[tuple[str, ...], str]]:
+    """Resolve calculation inputs in bounded batches instead of per-person/day reads."""
+
+    statement = (
+        select(DailySummaryRevision)
+        .join(
+            CurrentDailySummary,
+            CurrentDailySummary.summary_revision_id == DailySummaryRevision.id,
+        )
+        .where(
+            CurrentDailySummary.participant_id.in_(participant_ids),
+            CurrentDailySummary.local_date.between(start_date, end_date),
+            CurrentDailySummary.metric.in_(metrics),
+        )
+        .order_by(
+            CurrentDailySummary.participant_id,
+            CurrentDailySummary.metric,
+            CurrentDailySummary.local_date,
+            DailySummaryRevision.id,
+        )
+        .execution_options(yield_per=COMPARISON_LINEAGE_BATCH_SIZE)
+    )
+    provenance_by_key: dict[tuple[uuid.UUID, MetricName], set[str]] = {}
+    statuses_by_key: dict[tuple[uuid.UUID, MetricName], set[str]] = {}
+    summaries: list[DailySummaryRevision] = []
+
+    def add_batch(rows: list[DailySummaryRevision]) -> None:
+        try:
+            metadata = resolve_source_lineage_metadata(
+                db,
+                [(row.input_lineage, None, row.provenance) for row in rows],
+            )
+        except PublicationValidationError as error:
+            raise ResearchLimitError(
+                "The selected comparison has an invalid immutable input lineage."
+            ) from error
+        for row, lineage in zip(rows, metadata, strict=True):
+            key = (row.participant_id, row.metric)
+            provenance_by_key.setdefault(key, set()).update(
+                str(entry["provenance"]) for entry in lineage.entries
+            )
+            statuses_by_key.setdefault(key, set()).add(lineage.synthetic_status)
+
+    for summary in db.scalars(statement):
+        summaries.append(summary)
+        if len(summaries) >= COMPARISON_LINEAGE_BATCH_SIZE:
+            add_batch(summaries)
+            summaries.clear()
+    if summaries:
+        add_batch(summaries)
+
+    result: dict[tuple[uuid.UUID, MetricName], tuple[tuple[str, ...], str]] = {}
+    for key, provenance in provenance_by_key.items():
+        statuses = statuses_by_key[key]
+        synthetic_status = (
+            "mixed" if "mixed" in statuses or len(statuses) > 1 else next(iter(statuses))
+        )
+        result[key] = (tuple(sorted(provenance)), synthetic_status)
     return result
 
 
@@ -990,6 +1072,22 @@ def sleep_sessions(
         selections = select_current_sleep_sessions_range(db, participant_id, start_date, end_date)
     except PublicationValidationError as error:
         raise ResearchLimitError("The selected sleep range exceeds the session limit.") from error
+    try:
+        lineage_metadata = resolve_source_lineage_metadata(
+            db,
+            [
+                (
+                    selection.input_lineage,
+                    selection.session.raw_contribution_id,
+                    selection.session.provenance,
+                )
+                for selection in selections
+            ],
+        )
+    except PublicationValidationError as error:
+        raise ResearchLimitError(
+            "The selected sleep range has an invalid immutable input lineage."
+        ) from error
     return [
         SleepSessionDetail(
             session_revision_id=selection.session.id,
@@ -1004,7 +1102,14 @@ def sleep_sessions(
             stages_status=selection.session.stages_status.value,
             asleep_minutes=_session_asleep_minutes(selection.session.summary),
             provenance=selection.session.provenance.value,
-            synthetic=selection.session.provenance.value in {"mock", "demo_summary"},
+            synthetic=(
+                True
+                if lineage.synthetic_status == "synthetic"
+                else False
+                if lineage.synthetic_status == "non_synthetic"
+                else None
+            ),
+            synthetic_status=lineage.synthetic_status,
             stages=tuple(
                 SleepStageDetail(
                     position=stage.position,
@@ -1017,7 +1122,7 @@ def sleep_sessions(
                 for stage in sorted(selection.session.stages, key=lambda item: item.position)
             ),
         )
-        for selection in selections
+        for selection, lineage in zip(selections, lineage_metadata, strict=True)
     ]
 
 

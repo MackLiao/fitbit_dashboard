@@ -89,6 +89,14 @@ class CurrentDatasetSelection:
 
 
 @dataclass(frozen=True)
+class SourceLineageMetadata:
+    """Identity-safe immutable source references and their content classification."""
+
+    entries: tuple[dict[str, str | bool], ...]
+    synthetic_status: str
+
+
+@dataclass(frozen=True)
 class CanonicalSleepSelection:
     """One current physical sleep session after cross-source equivalence resolution."""
 
@@ -261,6 +269,10 @@ def _tag_contribution_input(
         )
         if raw is None or raw.participant_id != job.participant_id:
             raise PublicationValidationError("upload raw contribution is unavailable")
+        if raw.is_synthetic is None:
+            raise PublicationValidationError(
+                "upload raw contribution has no verified content classification"
+            )
 
         def qualified_origin(declared_origin: str) -> str:
             digest = hashlib.sha256(
@@ -1943,6 +1955,145 @@ def _input_lineage_metadata(input_lineage: InputLineage) -> list[dict[str, str |
         {"provenance": provenance, "raw_contribution_id": raw_contribution_id}
         for provenance, raw_contribution_id in input_lineage
     ]
+
+
+def resolve_source_lineage_metadata(
+    db: OrmSession,
+    inputs: Sequence[tuple[object, uuid.UUID | None, ProvenanceKind | str]],
+) -> list[SourceLineageMetadata]:
+    """Resolve raw digests/classification for many immutable revision lineages at once.
+
+    The public result deliberately contains only opaque contribution IDs, content
+    digests, provider provenance, and synthetic classification. It never carries
+    raw labels, account IDs, source logical keys, or storage paths.
+    """
+
+    lineages = [
+        _coerce_stored_input_lineage(
+            input_lineage,
+            raw_contribution_id=raw_contribution_id,
+            provenance=provenance,
+        )
+        for input_lineage, raw_contribution_id, provenance in inputs
+    ]
+    raw_ids = {
+        uuid.UUID(raw_contribution_id)
+        for lineage in lineages
+        for _, raw_contribution_id in lineage
+        if raw_contribution_id is not None
+    }
+    raw_by_id: dict[str, RawContribution] = {}
+    ordered_raw_ids = sorted(raw_ids, key=str)
+    for offset in range(0, len(ordered_raw_ids), 1_000):
+        raw_id_batch = ordered_raw_ids[offset : offset + 1_000]
+        raw_by_id.update(
+            {
+                str(raw.id): raw
+                for raw in db.scalars(
+                    select(RawContribution).where(RawContribution.id.in_(raw_id_batch))
+                )
+            }
+        )
+    result: list[SourceLineageMetadata] = []
+    for lineage in lineages:
+        entries: list[dict[str, str | bool]] = []
+        statuses: set[str] = set()
+        for provenance, raw_contribution_id in lineage:
+            if raw_contribution_id is None:
+                status = _synthetic_status_without_raw(provenance)
+                entry: dict[str, str | bool] = {"provenance": provenance}
+                if status != "mixed":
+                    entry["synthetic"] = status == "synthetic"
+                entries.append(entry)
+                statuses.add(status)
+                continue
+            raw = raw_by_id.get(raw_contribution_id)
+            if raw is None:
+                raise PublicationValidationError("input lineage raw contribution is unavailable")
+            if raw.is_synthetic is None:
+                raise PublicationValidationError(
+                    "input lineage raw contribution has no verified content classification"
+                )
+            entry = {
+                "provenance": provenance,
+                "raw_contribution_id": raw_contribution_id,
+                "content_digest": raw.content_digest,
+                "synthetic": raw.is_synthetic,
+            }
+            entries.append(entry)
+            statuses.add("synthetic" if raw.is_synthetic else "non_synthetic")
+        result.append(
+            SourceLineageMetadata(
+                entries=tuple(entries),
+                synthetic_status=_combine_synthetic_statuses(statuses),
+            )
+        )
+    return result
+
+
+def _coerce_stored_input_lineage(
+    input_lineage: object,
+    *,
+    raw_contribution_id: uuid.UUID | None,
+    provenance: ProvenanceKind | str,
+) -> InputLineage:
+    """Validate JSON/tuple lineage without exposing malformed source metadata."""
+
+    entries: list[tuple[str, str | None]] = []
+    if isinstance(input_lineage, (list, tuple)):
+        for item in input_lineage:
+            if isinstance(item, dict):
+                item_provenance = item.get("provenance")
+                item_raw_id = item.get("raw_contribution_id")
+            elif isinstance(item, tuple) and len(item) == 2:
+                item_provenance, item_raw_id = item
+            else:
+                raise PublicationValidationError("input lineage is malformed")
+            if not isinstance(item_provenance, str):
+                raise PublicationValidationError("input lineage is malformed")
+            if item_raw_id is not None and not isinstance(item_raw_id, (str, uuid.UUID)):
+                raise PublicationValidationError("input lineage is malformed")
+            entries.append(
+                (
+                    item_provenance,
+                    (
+                        _canonical_raw_contribution_id(item_raw_id)
+                        if item_raw_id is not None
+                        else None
+                    ),
+                )
+            )
+    elif input_lineage is not None:
+        raise PublicationValidationError("input lineage is malformed")
+    if not entries:
+        value = provenance.value if isinstance(provenance, ProvenanceKind) else provenance
+        entries.append((value, str(raw_contribution_id) if raw_contribution_id else None))
+    return _canonical_input_lineage(entries)
+
+
+def _canonical_raw_contribution_id(value: str | uuid.UUID) -> str:
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError as error:
+        raise PublicationValidationError("input lineage is malformed") from error
+
+
+def _synthetic_status_without_raw(provenance: str) -> str:
+    if provenance in {ProvenanceKind.MOCK.value, ProvenanceKind.DEMO_SUMMARY.value}:
+        return "synthetic"
+    if provenance == ProvenanceKind.MIXED.value:
+        return "mixed"
+    if provenance in {ProvenanceKind.UPLOAD.value, ProvenanceKind.GOOGLE_HEALTH.value}:
+        raise PublicationValidationError("input lineage requires raw contribution classification")
+    raise PublicationValidationError("input lineage has unsupported provenance")
+
+
+def _combine_synthetic_statuses(statuses: set[str]) -> str:
+    if not statuses:
+        raise PublicationValidationError("input lineage is empty")
+    if "mixed" in statuses or len(statuses) > 1:
+        return "mixed"
+    return statuses.pop()
 
 
 def _provenance_from_input_lineage(

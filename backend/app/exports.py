@@ -41,6 +41,7 @@ from app.models import (
 from app.publication import (
     CanonicalSleepSelection,
     PublicationValidationError,
+    resolve_source_lineage_metadata,
     select_current_sleep_sessions_range,
 )
 from app.research import (
@@ -521,30 +522,17 @@ def _persist_snapshot_inputs(
         )
         .execution_options(yield_per=SNAPSHOT_BATCH_SIZE)
     )
-    batch: list[dict] = []
+    summaries: list[DailySummaryRevision] = []
     for summary in db.scalars(daily_statement):
         daily_count += 1
         if summary.provenance.value == "demo_summary" and summary.raw_observation_count is None:
             warnings.add("daily-only history has no source-resolution rows")
-        batch.append(
-            {
-                "export_job_id": job.id,
-                "participant_id": summary.participant_id,
-                "input_kind": "daily_summary",
-                "metric": summary.metric.value,
-                "local_date": summary.local_date,
-                "immutable_id": summary.id,
-                "input_digest": _daily_summary_digest(summary),
-                "input_provenance": summary.provenance.value,
-                "synthetic_status": _synthetic_status(summary.provenance),
-                "row_count": summary.raw_observation_count or 0,
-            }
-        )
-        if len(batch) >= SNAPSHOT_BATCH_SIZE:
-            db.execute(insert(ExportInputRevision), batch)
-            batch.clear()
-    if batch:
-        db.execute(insert(ExportInputRevision), batch)
+        summaries.append(summary)
+        if len(summaries) >= SNAPSHOT_BATCH_SIZE:
+            db.execute(insert(ExportInputRevision), _daily_snapshot_rows(db, job.id, summaries))
+            summaries.clear()
+    if summaries:
+        db.execute(insert(ExportInputRevision), _daily_snapshot_rows(db, job.id, summaries))
 
     if job.resolution == ExportResolution.DETAIL:
         partition_statement = (
@@ -567,7 +555,7 @@ def _persist_snapshot_inputs(
             )
             .execution_options(yield_per=SNAPSHOT_BATCH_SIZE)
         )
-        batch = []
+        partitions: list[DatasetPartition] = []
         for partition in db.scalars(partition_statement):
             detail_partitions += 1
             detail_rows += partition.row_count
@@ -575,25 +563,18 @@ def _persist_snapshot_inputs(
                 raise ExportValidationError(
                     "The selected source-resolution export exceeds its limit."
                 )
-            batch.append(
-                {
-                    "export_job_id": job.id,
-                    "participant_id": partition.participant_id,
-                    "input_kind": "dataset_partition",
-                    "metric": partition.metric.value,
-                    "local_date": partition.local_date,
-                    "immutable_id": partition.id,
-                    "input_digest": partition.content_digest,
-                    "input_provenance": partition.provenance.value,
-                    "synthetic_status": _synthetic_status(partition.provenance),
-                    "row_count": partition.row_count,
-                }
+            partitions.append(partition)
+            if len(partitions) >= SNAPSHOT_BATCH_SIZE:
+                db.execute(
+                    insert(ExportInputRevision),
+                    _partition_snapshot_rows(db, job.id, partitions),
+                )
+                partitions.clear()
+        if partitions:
+            db.execute(
+                insert(ExportInputRevision),
+                _partition_snapshot_rows(db, job.id, partitions),
             )
-            if len(batch) >= SNAPSHOT_BATCH_SIZE:
-                db.execute(insert(ExportInputRevision), batch)
-                batch.clear()
-        if batch:
-            db.execute(insert(ExportInputRevision), batch)
 
         if MetricName.SLEEP.value in measure_values:
             sleep_entries: list[dict] = []
@@ -644,17 +625,18 @@ def _persist_snapshot_inputs(
                         raise ExportValidationError(
                             "The selected source-resolution export exceeds its limit."
                         )
-                    sleep_entries.extend(
-                        _sleep_input_rows(
-                            job.id,
-                            participant_id,
-                            selection,
-                            revision_by_id,
-                        )
+                sleep_entries.extend(
+                    _sleep_snapshot_rows(
+                        db,
+                        job.id,
+                        participant_id,
+                        selections,
+                        revision_by_id,
                     )
-                    if len(sleep_entries) >= SNAPSHOT_BATCH_SIZE:
-                        db.execute(insert(ExportInputRevision), sleep_entries)
-                        sleep_entries.clear()
+                )
+                while len(sleep_entries) >= SNAPSHOT_BATCH_SIZE:
+                    db.execute(insert(ExportInputRevision), sleep_entries[:SNAPSHOT_BATCH_SIZE])
+                    del sleep_entries[:SNAPSHOT_BATCH_SIZE]
             if sleep_entries:
                 db.execute(insert(ExportInputRevision), sleep_entries)
         if detail_partitions == 0 and sleep_sessions == 0:
@@ -673,42 +655,125 @@ def _persist_snapshot_inputs(
     )
 
 
-def _sleep_input_rows(
+def _daily_snapshot_rows(
+    db: OrmSession,
+    export_job_id: uuid.UUID,
+    summaries: Sequence[DailySummaryRevision],
+) -> list[dict]:
+    metadata = _resolve_snapshot_lineage_metadata(
+        db,
+        [(summary.input_lineage, None, summary.provenance) for summary in summaries],
+    )
+    return [
+        {
+            "export_job_id": export_job_id,
+            "participant_id": summary.participant_id,
+            "input_kind": "daily_summary",
+            "metric": summary.metric.value,
+            "local_date": summary.local_date,
+            "immutable_id": summary.id,
+            "input_digest": _daily_summary_digest(summary),
+            "input_provenance": summary.provenance.value,
+            "synthetic_status": lineage.synthetic_status,
+            "source_lineage": list(lineage.entries),
+            "row_count": summary.raw_observation_count or 0,
+        }
+        for summary, lineage in zip(summaries, metadata, strict=True)
+    ]
+
+
+def _partition_snapshot_rows(
+    db: OrmSession,
+    export_job_id: uuid.UUID,
+    partitions: Sequence[DatasetPartition],
+) -> list[dict]:
+    metadata = _resolve_snapshot_lineage_metadata(
+        db,
+        [
+            (partition.input_lineage, partition.raw_contribution_id, partition.provenance)
+            for partition in partitions
+        ],
+    )
+    return [
+        {
+            "export_job_id": export_job_id,
+            "participant_id": partition.participant_id,
+            "input_kind": "dataset_partition",
+            "metric": partition.metric.value,
+            "local_date": partition.local_date,
+            "immutable_id": partition.id,
+            "input_digest": partition.content_digest,
+            "input_provenance": partition.provenance.value,
+            "synthetic_status": lineage.synthetic_status,
+            "source_lineage": list(lineage.entries),
+            "row_count": partition.row_count,
+        }
+        for partition, lineage in zip(partitions, metadata, strict=True)
+    ]
+
+
+def _sleep_snapshot_rows(
+    db: OrmSession,
     export_job_id: uuid.UUID,
     participant_id: uuid.UUID,
-    selection: CanonicalSleepSelection,
+    selections: Sequence[CanonicalSleepSelection],
     revision_by_id: dict[uuid.UUID, SleepSessionRevision],
 ) -> list[dict]:
-    result = [
-        {
-            "export_job_id": export_job_id,
-            "participant_id": participant_id,
-            "input_kind": "sleep_session",
-            "metric": MetricName.SLEEP.value,
-            "local_date": selection.session.end_local_date,
-            "immutable_id": selection.session.id,
-            "input_digest": selection.session.semantic_digest,
-            "input_provenance": selection.session.provenance.value,
-            "synthetic_status": _synthetic_status(selection.session.provenance),
-            "row_count": len(selection.session.stages),
-        }
-    ]
-    result.extend(
-        {
-            "export_job_id": export_job_id,
-            "participant_id": participant_id,
-            "input_kind": "sleep_contributing_revision",
-            "metric": MetricName.SLEEP.value,
-            "local_date": selection.session.end_local_date,
-            "immutable_id": revision_id,
-            "input_digest": revision_by_id[revision_id].semantic_digest,
-            "input_provenance": revision_by_id[revision_id].provenance.value,
-            "synthetic_status": _synthetic_status(revision_by_id[revision_id].provenance),
-            "row_count": 0,
-        }
-        for revision_id in selection.contributing_revision_ids
-    )
-    return result
+    rows: list[dict[str, object]] = []
+    inputs: list[tuple[object, uuid.UUID | None, ProvenanceKind | str]] = []
+    for selection in selections:
+        session = selection.session
+        rows.append(
+            {
+                "export_job_id": export_job_id,
+                "participant_id": participant_id,
+                "input_kind": "sleep_session",
+                "metric": MetricName.SLEEP.value,
+                "local_date": session.end_local_date,
+                "immutable_id": session.id,
+                "input_digest": session.semantic_digest,
+                "input_provenance": session.provenance.value,
+                "row_count": len(session.stages),
+            }
+        )
+        # The canonical row must retain all exact-peer contributing source
+        # references, not just the one immutable revision selected for display.
+        inputs.append((selection.input_lineage, session.raw_contribution_id, session.provenance))
+        for revision_id in selection.contributing_revision_ids:
+            revision = revision_by_id[revision_id]
+            rows.append(
+                {
+                    "export_job_id": export_job_id,
+                    "participant_id": participant_id,
+                    "input_kind": "sleep_contributing_revision",
+                    "metric": MetricName.SLEEP.value,
+                    "local_date": session.end_local_date,
+                    "immutable_id": revision.id,
+                    "input_digest": revision.semantic_digest,
+                    "input_provenance": revision.provenance.value,
+                    "row_count": 0,
+                }
+            )
+            inputs.append(
+                (revision.input_lineage, revision.raw_contribution_id, revision.provenance)
+            )
+    metadata = _resolve_snapshot_lineage_metadata(db, inputs)
+    for row, lineage in zip(rows, metadata, strict=True):
+        row["synthetic_status"] = lineage.synthetic_status
+        row["source_lineage"] = list(lineage.entries)
+    return rows
+
+
+def _resolve_snapshot_lineage_metadata(
+    db: OrmSession,
+    inputs: Sequence[tuple[object, uuid.UUID | None, ProvenanceKind | str]],
+):
+    try:
+        return resolve_source_lineage_metadata(db, inputs)
+    except PublicationValidationError as error:
+        raise ExportValidationError(
+            "The selected export has an invalid immutable input lineage."
+        ) from error
 
 
 def _generate_export_artifact(
@@ -857,6 +922,7 @@ def _generate_export_artifact(
                         "input_digest",
                         "input_provenance",
                         "synthetic_status",
+                        "source_lineage_json",
                         "row_count",
                     ),
                     _inventory_csv_rows(db, job.id),
@@ -1091,6 +1157,7 @@ def _inventory_csv_rows(db: OrmSession, export_id: uuid.UUID) -> Iterable[tuple[
             item.input_digest,
             item.input_provenance,
             item.synthetic_status,
+            json.dumps(item.source_lineage, sort_keys=True, separators=(",", ":")),
             item.row_count,
         )
 
@@ -1203,11 +1270,19 @@ def _manifest(
         },
         "provenance": {
             "input_provenance_categories": provenance["categories"],
+            "derived_input_provenance_categories": provenance["derived_categories"],
             "synthetic_statuses": provenance["synthetic_statuses"],
             "synthetic_daily_summary": (
                 "demo_summary is explicitly labeled and has no fabricated detail"
             ),
             "source_types": "provider types and opaque immutable revisions only",
+            "source_lineage": {
+                "inventory_column": "source_lineage_json",
+                "contents": (
+                    "opaque raw contribution IDs, source content digests, provenance, and "
+                    "synthetic classification for each immutable input revision"
+                ),
+            },
         },
         "input_inventory": files["input-inventory.csv"],
         "files": files,
@@ -1216,18 +1291,33 @@ def _manifest(
 
 
 def _input_provenance_metadata(db: OrmSession, export_id: uuid.UUID) -> dict[str, list[str]]:
-    rows = db.execute(
-        select(ExportInputRevision.input_provenance, ExportInputRevision.synthetic_status)
+    """Return actual frozen source categories without re-reading private source records."""
+
+    rows = db.scalars(
+        select(ExportInputRevision)
         .where(ExportInputRevision.export_job_id == export_id)
-        .distinct()
-        .order_by(ExportInputRevision.input_provenance, ExportInputRevision.synthetic_status)
+        .execution_options(yield_per=SNAPSHOT_BATCH_SIZE)
     )
     categories: set[str] = set()
+    derived_categories: set[str] = set()
     statuses: set[str] = set()
-    for category, synthetic_status in rows:
-        categories.add(category)
-        statuses.add(synthetic_status)
-    return {"categories": sorted(categories), "synthetic_statuses": sorted(statuses)}
+    for item in rows:
+        derived_categories.add(item.input_provenance)
+        statuses.add(item.synthetic_status)
+        for source in item.source_lineage:
+            provenance = source.get("provenance")
+            if isinstance(provenance, str):
+                categories.add(provenance)
+    # An already-frozen pre-0008 inventory intentionally has no backfilled
+    # source rows. Preserve its original derived categories rather than change
+    # that immutable snapshot during a later retry.
+    if not categories:
+        categories.update(derived_categories)
+    return {
+        "categories": sorted(categories),
+        "derived_categories": sorted(derived_categories),
+        "synthetic_statuses": sorted(statuses),
+    }
 
 
 def _daily_summary_digest(summary: DailySummaryRevision) -> str:
@@ -1248,15 +1338,6 @@ def _daily_summary_digest(summary: DailySummaryRevision) -> str:
             "input_lineage": summary.input_lineage,
         }
     )
-
-
-def _synthetic_status(provenance: ProvenanceKind | str) -> str:
-    value = provenance.value if isinstance(provenance, ProvenanceKind) else provenance
-    if value == ProvenanceKind.MIXED.value:
-        return "mixed"
-    if value in {ProvenanceKind.MOCK.value, ProvenanceKind.DEMO_SUMMARY.value}:
-        return "synthetic"
-    return "non_synthetic"
 
 
 def _digest_json(value: object) -> str:

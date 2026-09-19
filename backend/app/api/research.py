@@ -97,11 +97,25 @@ def date_range_response(item) -> AvailableDateRangeResponse:
 def comparison_response(item) -> DescriptiveComparisonResponse:
     return DescriptiveComparisonResponse(
         **item.__dict__,
+        units=_comparison_units(item.metric),
+        time_basis="participant local calendar date",
+        observation_availability=(
+            "available daily records used for this calculation; this is not a measure of device "
+            "wear or protocol adherence"
+        ),
         missing_convention=(
             "available_days counts current daily records; value_days counts non-null daily values "
             "used by the calculation; a null session_count remains unknown"
         ),
     )
+
+
+def _comparison_units(metric: MetricName) -> str:
+    return {
+        MetricName.STEPS: "steps",
+        MetricName.HEART_RATE: "beats per minute",
+        MetricName.SLEEP: "minutes asleep",
+    }[metric]
 
 
 def sleep_response(rows) -> SleepSessionsResponse:

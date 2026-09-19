@@ -510,6 +510,7 @@ def _seed_raw_windows(
                 relative_path=stored.relative_path,
                 source_label="fieldwork-demo-raw",
                 parser_version=ARCHIVE_FORMAT,
+                is_synthetic=True,
             )
             db.add(raw)
             db.flush()

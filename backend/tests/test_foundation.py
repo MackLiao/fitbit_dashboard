@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from datetime import UTC, datetime, timedelta
 from threading import Event, Lock
 
@@ -160,6 +161,52 @@ def test_alembic_metadata_check_matches_the_migrated_schema(app, monkeypatch) ->
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     command.check(config)
+
+
+def test_stage3_synthetic_lineage_migration_backfills_existing_uploads(app, monkeypatch) -> None:
+    """Rows ingested before the classification column remain explicitly synthetic."""
+
+    from alembic.config import Config
+
+    from alembic import command
+
+    from .conftest import BACKEND_ROOT
+
+    with app.state.session_factory() as db:
+        study = create_study(db, "MIGRATESYNTHETIC")
+        patient = create_user(db, "migration-synthetic@example.test")
+        participant, _ = create_participant(db, patient, study, code="P-MIGRATESYNTHETIC")
+        participant_id = participant.id
+        db.commit()
+
+    monkeypatch.setenv("DATABASE_URL", app.state.settings.database_url)
+    config = Config(str(BACKEND_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    command.downgrade(config, "20260919_0007")
+    raw_id = uuid.uuid4()
+    with app.state.engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO raw_contributions "
+                "(id, participant_id, kind, content_digest, relative_path, source_label, "
+                "parser_version) "
+                "VALUES (:id, :participant_id, 'upload', :digest, :path, :label, :parser_version)"
+            ),
+            {
+                "id": raw_id,
+                "participant_id": participant_id,
+                "digest": "a" * 64,
+                "path": "raw/migration-fixture.zip",
+                "label": "migration-fixture",
+                "parser_version": "fitbit-research-export/v1",
+            },
+        )
+    command.upgrade(config, "head")
+    with app.state.engine.connect() as connection:
+        is_synthetic = connection.scalar(
+            text("SELECT is_synthetic FROM raw_contributions WHERE id = :id"), {"id": raw_id}
+        )
+    assert is_synthetic is True
 
 
 def test_health_is_available_without_authentication(client) -> None:

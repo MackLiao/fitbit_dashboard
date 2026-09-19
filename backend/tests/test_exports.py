@@ -5,7 +5,7 @@ import hashlib
 import json
 import zipfile
 from datetime import UTC, date, datetime, timedelta
-from io import BytesIO
+from io import BytesIO, StringIO
 
 import pytest
 from sqlalchemy import select
@@ -19,10 +19,13 @@ from app.exports import (
     create_export_job,
     process_claimed_export_job,
 )
-from app.jobs import create_import_job
+from app.ingestion import ARCHIVE_FORMAT, build_sample_archive
+from app.jobs import claim_next_job, create_import_job
 from app.models import (
     ContributionKind,
+    CurrentDailySummary,
     CurrentSleepSession,
+    DailySummaryRevision,
     ExportAttempt,
     ExportInputRevision,
     ExportJob,
@@ -38,8 +41,9 @@ from app.models import (
     SleepType,
 )
 from app.publication import publish_demo_daily_summary
+from app.research import sleep_sessions
 from app.storage import PrivateStorage
-from app.worker import run_worker_once
+from app.worker import process_claimed_job, run_worker_once
 
 from .conftest import create_participant, create_study, create_user, grant_researcher
 
@@ -101,6 +105,230 @@ def test_daily_export_uses_a_private_immutable_snapshot_and_hashes_each_file(app
             for filename, expected in manifest["files"].items():
                 assert hashlib.sha256(archive.read(filename)).hexdigest() == expected["sha256"]
         db.commit()
+
+
+def test_supported_synthetic_upload_retains_raw_lineage_and_synthetic_status(app, tmp_path) -> None:
+    """A synthetic archive stays labeled by its content, not just its upload transport."""
+
+    storage = PrivateStorage(tmp_path)
+    payload = build_sample_archive()
+    stored = storage.write_raw(payload, suffix=".zip")
+    with app.state.session_factory() as db:
+        study = create_study(db, "SYNTHETICEXPORT")
+        researcher = create_user(db, "researcher-synthetic-export@example.test")
+        patient = create_user(db, "patient-synthetic-export@example.test")
+        grant_researcher(db, researcher, study)
+        participant, _ = create_participant(db, patient, study, code="P-SYNTHETICEXPORT")
+        raw = RawContribution(
+            participant_id=participant.id,
+            kind=ContributionKind.UPLOAD,
+            content_digest=stored.content_digest,
+            relative_path=stored.relative_path,
+            source_label="fieldwork-sample",
+            parser_version=ARCHIVE_FORMAT,
+        )
+        db.add(raw)
+        db.flush()
+        raw_id = raw.id
+        create_import_job(db, participant.id, raw, requested_by_user_id=patient.id)
+        db.commit()
+
+    with app.state.session_factory() as db:
+        ingestion_claim = claim_next_job(db)
+        assert ingestion_claim is not None
+        db.commit()
+    assert (
+        process_claimed_job(
+            app.state.session_factory,
+            storage,
+            ingestion_claim,
+            allow_mock=True,
+        ).status
+        == JobStatus.SUCCEEDED
+    )
+
+    with app.state.session_factory() as db:
+        persisted_raw = db.get(RawContribution, raw_id)
+        assert persisted_raw is not None and persisted_raw.is_synthetic is True
+        sleep_rows = sleep_sessions(
+            db,
+            researcher,
+            participant.id,
+            start_date=date(2026, 3, 8),
+            end_date=date(2026, 3, 8),
+            study_id=study.id,
+        )
+        assert [(row.synthetic, row.synthetic_status) for row in sleep_rows] == [
+            (True, "synthetic")
+        ]
+        export = create_export_job(
+            db,
+            researcher,
+            study.id,
+            participant_ids=(participant.id,),
+            start_date=date(2026, 3, 8),
+            end_date=date(2026, 3, 8),
+            measures=tuple(MetricName),
+            resolution=ExportResolution.DETAIL,
+        )
+        export_id = export.id
+        db.commit()
+    with app.state.session_factory() as db:
+        export_claim = claim_next_export_job(db)
+        assert export_claim is not None
+        db.commit()
+    assert (
+        process_claimed_export_job(app.state.session_factory, storage, export_claim).status
+        == JobStatus.SUCCEEDED
+    )
+
+    with app.state.session_factory() as db:
+        completed = db.get(ExportJob, export_id)
+        assert completed is not None and completed.artifact_relative_path is not None
+        with zipfile.ZipFile(
+            BytesIO(storage.read_bytes(completed.artifact_relative_path))
+        ) as archive:
+            daily = list(csv.DictReader(StringIO(archive.read("daily.csv").decode())))
+            manifest = json.loads(archive.read("manifest.json"))
+            inventory = list(csv.DictReader(StringIO(archive.read("input-inventory.csv").decode())))
+        assert {row["synthetic_status"] for row in daily} == {"synthetic"}
+        assert manifest["provenance"]["synthetic_statuses"] == ["synthetic"]
+        raw_lineage_rows = {
+            row["input_kind"]: json.loads(row["source_lineage_json"])
+            for row in inventory
+            if row["input_kind"]
+            in {
+                "daily_summary",
+                "dataset_partition",
+                "sleep_session",
+                "sleep_contributing_revision",
+            }
+        }
+        assert set(raw_lineage_rows) == {
+            "daily_summary",
+            "dataset_partition",
+            "sleep_session",
+            "sleep_contributing_revision",
+        }
+        assert all(
+            stored.content_digest in {entry["content_digest"] for entry in lineage}
+            for lineage in raw_lineage_rows.values()
+        )
+        assert all("fieldwork-sample" not in json.dumps(row) for row in inventory)
+
+
+def test_export_snapshot_reports_mixed_synthetic_source_lineage(app, tmp_path) -> None:
+    """A merged immutable summary keeps both raw classifications in its frozen inventory."""
+
+    local_day = date(2025, 3, 4)
+    storage = PrivateStorage(tmp_path)
+    with app.state.session_factory() as db:
+        study = create_study(db, "MIXEDSYNTHETIC")
+        researcher = create_user(db, "researcher-mixed-synthetic@example.test")
+        patient = create_user(db, "patient-mixed-synthetic@example.test")
+        grant_researcher(db, researcher, study)
+        participant, _ = create_participant(db, patient, study, code="P-MIXEDSYNTHETIC")
+        synthetic_raw = RawContribution(
+            participant_id=participant.id,
+            kind=ContributionKind.UPLOAD,
+            content_digest="1" * 64,
+            relative_path="raw/synthetic.zip",
+            source_label="private-synthetic-label",
+            parser_version=ARCHIVE_FORMAT,
+            is_synthetic=True,
+        )
+        non_synthetic_raw = RawContribution(
+            participant_id=participant.id,
+            kind=ContributionKind.SOURCE_SYNC,
+            content_digest="2" * 64,
+            relative_path="raw/non-synthetic.zip",
+            source_label="private-non-synthetic-label",
+            parser_version=ARCHIVE_FORMAT,
+            is_synthetic=False,
+        )
+        db.add_all((synthetic_raw, non_synthetic_raw))
+        db.flush()
+        summary = DailySummaryRevision(
+            participant_id=participant.id,
+            metric=MetricName.STEPS,
+            local_date=local_day,
+            revision=1,
+            value_integer=42,
+            observed_count=2,
+            raw_observation_count=2,
+            provenance=ProvenanceKind.MIXED,
+            input_lineage=[
+                {
+                    "provenance": ProvenanceKind.UPLOAD.value,
+                    "raw_contribution_id": str(synthetic_raw.id),
+                },
+                {
+                    "provenance": ProvenanceKind.GOOGLE_HEALTH.value,
+                    "raw_contribution_id": str(non_synthetic_raw.id),
+                },
+            ],
+        )
+        db.add(summary)
+        db.flush()
+        db.add(
+            CurrentDailySummary(
+                participant_id=participant.id,
+                metric=MetricName.STEPS,
+                local_date=local_day,
+                summary_revision_id=summary.id,
+            )
+        )
+        export = create_export_job(
+            db,
+            researcher,
+            study.id,
+            participant_ids=(participant.id,),
+            start_date=local_day,
+            end_date=local_day,
+            measures=(MetricName.STEPS,),
+            resolution=ExportResolution.DAILY,
+        )
+        export_id = export.id
+        db.commit()
+
+    with app.state.session_factory() as db:
+        claim = claim_next_export_job(db)
+        assert claim is not None
+        db.commit()
+    assert (
+        process_claimed_export_job(app.state.session_factory, storage, claim).status
+        == JobStatus.SUCCEEDED
+    )
+
+    with app.state.session_factory() as db:
+        completed = db.get(ExportJob, export_id)
+        assert completed is not None and completed.artifact_relative_path is not None
+        with zipfile.ZipFile(
+            BytesIO(storage.read_bytes(completed.artifact_relative_path))
+        ) as archive:
+            daily = list(csv.DictReader(StringIO(archive.read("daily.csv").decode())))
+            inventory = list(csv.DictReader(StringIO(archive.read("input-inventory.csv").decode())))
+            manifest = json.loads(archive.read("manifest.json"))
+        source_lineage = json.loads(
+            next(
+                row["source_lineage_json"]
+                for row in inventory
+                if row["input_kind"] == "daily_summary"
+            )
+        )
+        assert daily[0]["synthetic_status"] == "mixed"
+        assert manifest["provenance"]["input_provenance_categories"] == [
+            "google_health",
+            "upload",
+        ]
+        assert manifest["provenance"]["derived_input_provenance_categories"] == ["mixed"]
+        assert manifest["provenance"]["synthetic_statuses"] == ["mixed"]
+        assert {item["content_digest"] for item in source_lineage} == {
+            synthetic_raw.content_digest,
+            non_synthetic_raw.content_digest,
+        }
+        assert {item["synthetic"] for item in source_lineage} == {True, False}
+        assert "private-synthetic-label" not in json.dumps(source_lineage)
 
 
 def test_export_fails_as_a_whole_when_selected_sharing_is_revoked_before_generation(
@@ -244,6 +472,7 @@ def test_shared_worker_claims_the_oldest_due_job_across_both_queues(app, tmp_pat
             relative_path="raw/queued-after-export.zip",
             source_label="fixture",
             parser_version="fitbit-research-export/v1",
+            is_synthetic=True,
         )
         db.add(raw)
         db.flush()
@@ -443,6 +672,26 @@ def test_detail_sleep_exports_canonical_lineage_and_enforces_stage_limit(
         patient = create_user(db, "patient-export-sleep@example.test")
         grant_researcher(db, researcher, study)
         participant, _ = create_participant(db, patient, study, code="P-EXPORT-SLEEP")
+        source_raw = RawContribution(
+            participant_id=participant.id,
+            kind=ContributionKind.SOURCE_SYNC,
+            content_digest="d" * 64,
+            relative_path="raw/private-sleep-source.zip",
+            source_label="private-sleep-source-label",
+            parser_version=ARCHIVE_FORMAT,
+            is_synthetic=True,
+        )
+        peer_raw = RawContribution(
+            participant_id=participant.id,
+            kind=ContributionKind.SOURCE_SYNC,
+            content_digest="e" * 64,
+            relative_path="raw/private-sleep-peer.zip",
+            source_label="private-sleep-peer-label",
+            parser_version=ARCHIVE_FORMAT,
+            is_synthetic=True,
+        )
+        db.add_all((source_raw, peer_raw))
+        db.flush()
         revision = SleepSessionRevision(
             participant_id=participant.id,
             source_origin="private-source-origin",
@@ -460,7 +709,8 @@ def test_detail_sleep_exports_canonical_lineage_and_enforces_stage_limit(
             stages_status=SleepStagesStatus.AVAILABLE,
             summary={"asleep_minutes": 420},
             provenance=ProvenanceKind.MOCK,
-            input_lineage=[{"provenance": "mock", "raw_contribution_id": None}],
+            raw_contribution_id=source_raw.id,
+            input_lineage=[{"provenance": "mock", "raw_contribution_id": str(source_raw.id)}],
         )
         db.add(revision)
         db.flush()
@@ -500,7 +750,8 @@ def test_detail_sleep_exports_canonical_lineage_and_enforces_stage_limit(
             stages_status=SleepStagesStatus.AVAILABLE,
             summary={"asleep_minutes": 420},
             provenance=ProvenanceKind.MOCK,
-            input_lineage=[{"provenance": "mock", "raw_contribution_id": None}],
+            raw_contribution_id=peer_raw.id,
+            input_lineage=[{"provenance": "mock", "raw_contribution_id": str(peer_raw.id)}],
         )
         db.add(peer)
         db.flush()
@@ -549,6 +800,21 @@ def test_detail_sleep_exports_canonical_lineage_and_enforces_stage_limit(
                 and row["immutable_revision_id"] == str(peer.id)
             )
             assert contributor["input_digest"] == peer.semantic_digest
+            canonical = next(
+                row
+                for row in csv.DictReader(inventory.splitlines())
+                if row["input_kind"] == "sleep_session"
+            )
+            canonical_sources = json.loads(canonical["source_lineage_json"])
+            contributor_sources = json.loads(contributor["source_lineage_json"])
+            assert {source["content_digest"] for source in canonical_sources} == {
+                source_raw.content_digest,
+                peer_raw.content_digest,
+            }
+            assert [source["content_digest"] for source in contributor_sources] == [
+                peer_raw.content_digest
+            ]
+            assert "private-sleep-source-label" not in inventory
 
     monkeypatch.setattr(exports_module, "MAX_DETAIL_SLEEP_STAGES", 0)
     with app.state.session_factory() as db:

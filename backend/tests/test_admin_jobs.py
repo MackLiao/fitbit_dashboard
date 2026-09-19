@@ -16,6 +16,7 @@ def _failed_import_job(session, participant_id, *, seed: str) -> IngestionJob:
         relative_path=f"raw/{seed * 64}.zip",
         source_label="fixture",
         parser_version="fitbit-research-export/v1",
+        is_synthetic=True,
     )
     session.add(raw)
     session.flush()

@@ -5,7 +5,14 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from app.jobs import claim_next_job
-from app.models import IngestionJob, JobAttempt, JobStatus, SourceConnection, SourceConnectionStatus
+from app.models import (
+    IngestionJob,
+    JobAttempt,
+    JobStatus,
+    RawContribution,
+    SourceConnection,
+    SourceConnectionStatus,
+)
 
 from .conftest import create_participant, create_study, create_user, login
 
@@ -68,6 +75,11 @@ def test_demo_patient_can_download_and_queue_a_supported_archive_idempotently(
     assert [item["id"] for item in listed.json()] == [first.json()["id"]]
     assert "relative_path" not in listed.text
     assert "source_key" not in listed.text
+    with demo_app.state.session_factory() as session:
+        job = session.get(IngestionJob, first.json()["id"])
+        assert job is not None and job.raw_contribution_id is not None
+        raw = session.get(RawContribution, job.raw_contribution_id)
+        assert raw is not None and raw.is_synthetic is True
 
 
 def test_demo_mock_connection_is_visible_as_mock_and_disconnect_cancels_future_sync(

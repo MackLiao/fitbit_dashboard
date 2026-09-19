@@ -190,6 +190,14 @@ Each Parquet row carries server-derived input lineage `(provenance,
 raw_contribution_id)` internally. Rebuilt partitions and summaries aggregate
 that lineage; a mix of provider types is marked `mixed`, and a scalar raw
 contribution reference is set only when exactly one raw contribution remains.
+Each raw contribution also records its actual `is_synthetic` classification
+separately from its acquisition kind: an `upload` describes how Fieldwork
+received content, not whether the observations are real. The currently
+supported upload and mock paths explicitly assign `true`; a future acquisition
+path must assign its own value rather than relying on a database default.
+For a pre-existing queued upload that lacks the field, the worker assigns it
+only after the strict archive parser verifies `manifest.synthetic=true`; an
+unclassified contribution cannot be published, queried, or exported.
 User-controlled archive source labels do not determine provider provenance.
 Paths, external resource names, account IDs, device IDs, and raw identifiers
 are not API response fields.
@@ -305,9 +313,11 @@ missing-value convention. A missing date or null is not interpolated; a
 recorded zero is a value. Coverage means stored current records rather than
 wear, adherence, or clinical assessment. Comparison rows expose both
 `available_days` (records) and `value_days` (non-null values used in the
-calculation). A reported heart-rate mean is an unweighted mean of daily
-observed means and is never resting heart rate. Pending sleep duration and an
-unknown session count remain null.
+calculation), plus units, local-date time basis, source provenance categories,
+and `synthetic`, `non_synthetic`, or `mixed` input classification. A reported
+heart-rate mean is an unweighted mean of daily observed means and is never
+resting heart rate. Pending sleep duration and an unknown session count remain
+null.
 
 ## Durable cohort exports
 
@@ -344,10 +354,13 @@ aggregation/weighting, time and offset rules, missing conventions, warnings,
 provider categories, and actual synthetic-status categories. It identifies
 the inventory CSV by filename, digest, and count rather than embedding a
 large in-memory revision array. The inventory records opaque immutable IDs,
-input digests, provenance, synthetic status, and row counts, making each
-output row traceable without disclosing source labels, keys, account IDs, or
-filesystem paths. The database stores the ZIP SHA-256 and byte size; the ZIP
-does not self-reference its own digest.
+input digests, provenance, synthetic status, row counts, and a
+`source_lineage_json` value. That frozen value contains only opaque raw
+contribution IDs, source content digests, provenance, and the actual synthetic
+flag for every contributing source. It makes each output row traceable without
+disclosing source labels, keys, account IDs, or filesystem paths. The database
+stores the ZIP SHA-256 and byte size; the ZIP does not self-reference its own
+digest.
 
 ## Fixed synthetic demonstration
 

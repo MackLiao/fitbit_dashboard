@@ -43,6 +43,7 @@ def _queue_archive(session, participant_id, storage: PrivateStorage, payload: by
         relative_path=stored.relative_path,
         source_label="uploaded-fixture",
         parser_version="fitbit-research-export/v1",
+        is_synthetic=True,
     )
     session.add(raw)
     session.flush()

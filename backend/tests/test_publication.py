@@ -48,6 +48,7 @@ from app.publication import (
     _sleep_digest,
     assert_collection_authorized,
     publish_contribution,
+    resolve_source_lineage_metadata,
     select_current_dataset,
     select_current_sleep_sessions,
 )
@@ -65,6 +66,7 @@ def _raw(session, participant_id, storage: PrivateStorage, digest_seed: str) -> 
         relative_path=stored.relative_path,
         source_label="fixture",
         parser_version="fitbit-research-export/v1",
+        is_synthetic=True,
     )
     session.add(contribution)
     session.flush()
@@ -79,6 +81,17 @@ def _claim(session, participant_id, storage: PrivateStorage, seed: str):
     assert claim is not None
     assert claim.job_id == job.id
     return claim
+
+
+def test_source_lineage_does_not_infer_real_data_from_provider_provenance(app) -> None:
+    """A future provider must persist a content classification before it is exposed."""
+
+    with app.state.session_factory() as session:
+        with pytest.raises(PublicationValidationError, match="requires raw contribution"):
+            resolve_source_lineage_metadata(
+                session,
+                [((), None, ProvenanceKind.GOOGLE_HEALTH)],
+            )
 
 
 def _step(
