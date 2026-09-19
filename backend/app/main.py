@@ -51,18 +51,32 @@ class UploadBodyLimitMiddleware:
 
         received = 0
         response_started = False
+        limit_exceeded = False
+        limit_response_sent = False
 
         async def bounded_receive() -> dict[str, Any]:
-            nonlocal received
+            nonlocal received, limit_exceeded
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > limit:
+                    limit_exceeded = True
                     raise _UploadTooLarge
             return message
 
         async def tracked_send(message: dict[str, Any]) -> None:
-            nonlocal response_started
+            nonlocal response_started, limit_response_sent
+            # Starlette's multipart parser catches receive-side exceptions and
+            # turns them into a generic 400.  The middleware owns the byte
+            # limit, so replace that response with the controlled 413 receipt.
+            if limit_exceeded:
+                if not limit_response_sent:
+                    limit_response_sent = True
+                    await JSONResponse(
+                        status_code=413,
+                        content={"detail": "Upload exceeds the configured size limit."},
+                    )(scope, receive, send)
+                return
             if message["type"] == "http.response.start":
                 response_started = True
             await send(message)

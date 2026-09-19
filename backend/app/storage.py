@@ -19,6 +19,7 @@ import pyarrow.parquet as pq
 from app.normalization import HeartRateSample, StepInterval
 
 MetricName = Literal["steps", "heart_rate"]
+_SOURCE_SNAPSHOT_ROW_GROUP_SIZE = 1024
 
 
 class StoragePathError(ValueError):
@@ -205,13 +206,51 @@ class PrivateStorage:
         relative = (
             f"normalized/{participant_id}/{metric}/{local_date.isoformat()}/{uuid.uuid4()}.parquet"
         )
+        return self._write_parquet(relative, metric, rows)
+
+    def write_source_snapshot(
+        self,
+        participant_id: uuid.UUID,
+        metric: MetricName,
+        rows: Sequence[StepInterval] | Sequence[HeartRateSample],
+    ) -> StoredPartition:
+        """Persist one immutable typed batch of current source observations.
+
+        Current-source identities point at a row ordinal in this file.  Fixed
+        row groups let publication read only the bounded candidate groups needed
+        for a replacement without scanning historic canonical partitions.
+        """
+
+        if metric not in {"steps", "heart_rate"}:
+            raise ValueError("metric must be steps or heart_rate")
+        if not rows:
+            raise ValueError("empty source snapshots are not persisted")
+        relative = f"normalized/source-snapshots/{participant_id}/{metric}/{uuid.uuid4()}.parquet"
+        return self._write_parquet(
+            relative,
+            metric,
+            rows,
+            row_group_size=_SOURCE_SNAPSHOT_ROW_GROUP_SIZE,
+        )
+
+    def _write_parquet(
+        self,
+        relative: str,
+        metric: MetricName,
+        rows: Sequence[StepInterval] | Sequence[HeartRateSample],
+        *,
+        row_group_size: int | None = None,
+    ) -> StoredPartition:
         target = self._path_for(relative)
         self._ensure_parent(target)
         temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
         table = self._partition_table(metric, rows)
         try:
             self._create_private_file(temporary)
-            pq.write_table(table, temporary, compression="zstd", version="2.6")
+            write_kwargs: dict[str, int | str] = {"compression": "zstd", "version": "2.6"}
+            if row_group_size is not None:
+                write_kwargs["row_group_size"] = row_group_size
+            pq.write_table(table, temporary, **write_kwargs)
             os.replace(temporary, target)
         finally:
             if temporary.exists():
@@ -231,6 +270,10 @@ class PrivateStorage:
 
     def read_steps(self, relative_path: str) -> list[StepInterval]:
         table = self.read_parquet(relative_path).to_pylist()
+        return self._steps_from_rows(table)
+
+    @staticmethod
+    def _steps_from_rows(table: Sequence[dict]) -> list[StepInterval]:
         return [
             StepInterval(
                 start_time_utc=row["start_time_utc"],
@@ -251,6 +294,10 @@ class PrivateStorage:
 
     def read_heart_rate(self, relative_path: str) -> list[HeartRateSample]:
         table = self.read_parquet(relative_path).to_pylist()
+        return self._heart_rate_from_rows(table)
+
+    @staticmethod
+    def _heart_rate_from_rows(table: Sequence[dict]) -> list[HeartRateSample]:
         return [
             HeartRateSample(
                 sample_time_utc=row["sample_time_utc"],
@@ -266,6 +313,46 @@ class PrivateStorage:
             )
             for row in table
         ]
+
+    def read_source_snapshot_rows(
+        self,
+        metric: MetricName,
+        locations: Sequence[tuple[str, int]],
+    ) -> list[StepInterval] | list[HeartRateSample]:
+        """Read selected source snapshot rows by ordinal and preserve request order."""
+
+        if metric not in {"steps", "heart_rate"}:
+            raise ValueError("metric must be steps or heart_rate")
+        grouped: dict[str, list[int]] = {}
+        for relative_path, row_index in locations:
+            if type(row_index) is not int or row_index < 0:
+                raise StoragePathError("source snapshot row reference is invalid")
+            grouped.setdefault(relative_path, []).append(row_index)
+        loaded: dict[tuple[str, int], dict] = {}
+        for relative_path, indexes in grouped.items():
+            path = self._path_for(relative_path)
+            try:
+                parquet = pq.ParquetFile(path)
+            except FileNotFoundError as error:
+                raise StoragePathError("private storage object is unavailable") from error
+            by_group: dict[int, list[int]] = {}
+            for row_index in set(indexes):
+                group = row_index // _SOURCE_SNAPSHOT_ROW_GROUP_SIZE
+                by_group.setdefault(group, []).append(row_index)
+            if any(group >= parquet.num_row_groups for group in by_group):
+                raise StoragePathError("source snapshot row reference is unavailable")
+            for group, group_indexes in by_group.items():
+                rows = parquet.read_row_group(group).to_pylist()
+                group_start = group * _SOURCE_SNAPSHOT_ROW_GROUP_SIZE
+                for row_index in group_indexes:
+                    local_index = row_index - group_start
+                    if local_index >= len(rows):
+                        raise StoragePathError("source snapshot row reference is unavailable")
+                    loaded[(relative_path, row_index)] = rows[local_index]
+        raw_rows = [loaded[(relative_path, row_index)] for relative_path, row_index in locations]
+        if metric == "steps":
+            return self._steps_from_rows(raw_rows)
+        return self._heart_rate_from_rows(raw_rows)
 
     @staticmethod
     def _digest_path(path: Path) -> str:

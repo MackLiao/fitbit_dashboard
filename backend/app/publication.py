@@ -36,6 +36,7 @@ from app.models import (
     Participant,
     PartitionMetric,
     ProvenanceKind,
+    RawContribution,
     SleepSessionRevision,
     SleepStageRevision,
     SleepStagesStatus,
@@ -53,6 +54,12 @@ from app.normalization import (
     NormalizedContribution,
     SleepSession,
     StepInterval,
+)
+from app.source_index import (
+    SourceIndexError,
+    load_candidate_identities,
+    persist_source_candidates,
+    read_current_source_rows,
 )
 from app.storage import PrivateStorage
 
@@ -145,7 +152,6 @@ def publish_contribution(
 
     job = verify_claim(db, claim)
     participant = _lock_collection_scope(db, job)
-    contribution = _tag_contribution_input(contribution, provenance, job.raw_contribution_id)
     connection: SourceConnection | None = None
     if job.source_connection_id is not None:
         connection = db.scalar(
@@ -156,6 +162,13 @@ def publish_contribution(
         )
         if connection is None or connection.status != SourceConnectionStatus.ACTIVE:
             raise PublicationAuthorizationError("The source connection is disconnected.")
+    contribution = _tag_contribution_input(
+        db,
+        contribution,
+        provenance,
+        job,
+        connection,
+    )
 
     published_partitions, deduplicated = _publish_metric(
         db,
@@ -202,19 +215,52 @@ def publish_contribution(
 
 
 def _tag_contribution_input(
+    db: OrmSession,
     contribution: NormalizedContribution,
     provenance: ProvenanceKind,
-    raw_contribution_id: uuid.UUID | None,
+    job: IngestionJob,
+    connection: SourceConnection | None,
 ) -> NormalizedContribution:
-    """Attach server-derived input provenance before reconciliation touches observations."""
+    """Attach server-derived lineage and a qualified logical source namespace.
+
+    Archive labels and row origins are untrusted and must never share the same
+    replacement namespace as a connected provider merely because their text is
+    equal.  Upload namespaces remain stable across later archives from the same
+    declared source so source revisions still replace their own observations.
+    """
 
     input_item: InputLineage = (
-        (provenance.value, str(raw_contribution_id) if raw_contribution_id else None),
+        (provenance.value, str(job.raw_contribution_id) if job.raw_contribution_id else None),
     )
+
+    if connection is not None:
+        namespace = f"sync:{connection.provider.value}:{connection.id}"
+
+        def qualified_origin(_: str) -> str:
+            return namespace
+
+    else:
+        if job.raw_contribution_id is None:
+            raise PublicationValidationError("upload publication has no raw contribution")
+        raw = db.scalar(
+            select(RawContribution)
+            .execution_options(populate_existing=True)
+            .where(RawContribution.id == job.raw_contribution_id)
+            .with_for_update()
+        )
+        if raw is None or raw.participant_id != job.participant_id:
+            raise PublicationValidationError("upload raw contribution is unavailable")
+
+        def qualified_origin(declared_origin: str) -> str:
+            digest = hashlib.sha256(
+                f"{contribution.source_label}\x00{declared_origin}".encode()
+            ).hexdigest()
+            return f"upload:{digest}"
 
     def tag(row: StepInterval | HeartRateSample | SleepSession):
         return replace(
             row,
+            source_origin=qualified_origin(row.source_origin),
             input_lineage=_canonical_input_lineage((*row.input_lineage, *input_item)),
         )
 
@@ -334,35 +380,51 @@ def _publish_metric(
 ) -> tuple[int, int]:
     if not incoming:
         return 0, 0
-    identities = _load_identities(db, participant_id, metric, incoming)
+    _validate_metric_rows(metric, _group_metric_rows(incoming))
+    direct_identities = _load_identities(db, participant_id, metric, incoming)
+    accepted, deduplicated = _select_metric_candidates(incoming, direct_identities)
     candidate_dates = {row.local_date for row in incoming}
-    for identity in identities.values():
-        candidate_dates.add(identity.local_date)
-    candidate_dates.update(_nearby_dates(candidate_dates))
-    current_pointers = _load_current_pointers(
-        db,
-        participant_id,
-        metric,
-        candidate_dates,
-        {identity.partition_id for identity in identities.values() if identity.partition_id},
-    )
-    original_rows = _read_current_rows(db, storage, metric, current_pointers)
-    reconciled, deduplicated = _reconcile_rows(metric, original_rows, incoming, identities)
+    candidate_dates.update(identity.local_date for identity in direct_identities.values())
+
+    try:
+        persist_source_candidates(
+            db,
+            storage,
+            participant_id=participant_id,
+            metric=metric,
+            provenance=provenance,
+            raw_contribution_id=job.raw_contribution_id,
+            candidates=accepted,
+            identities=direct_identities,
+            measurement_digest=_measurement_digest,
+        )
+        candidate_dates.update(row.local_date for row in accepted)
+        candidate_dates.update(_nearby_dates(candidate_dates))
+        identities = load_candidate_identities(
+            db,
+            participant_id=participant_id,
+            metric=metric,
+            candidate_dates=candidate_dates,
+        )
+        source_rows = read_current_source_rows(
+            db,
+            storage,
+            metric=metric,
+            identities=identities,
+            measurement_digest=_measurement_digest,
+        )
+    except SourceIndexError as error:
+        raise PublicationValidationError(str(error)) from error
+    reconciled, canonical_deduplicated = _canonicalize_metric(metric, source_rows)
     _validate_metric_rows(metric, reconciled)
+    current_pointers = _load_current_pointers(db, participant_id, metric, candidate_dates)
+    original_rows = _read_current_rows(db, storage, metric, current_pointers)
     changed_dates = {
         local_day
         for local_day in set(original_rows).union(reconciled)
         if _row_sequence_digest(metric, original_rows.get(local_day, ()))
         != _row_sequence_digest(metric, reconciled.get(local_day, ()))
     }
-    if not changed_dates:
-        _refresh_identity_revisions_without_partition_changes(db, identities, incoming)
-        return 0, deduplicated
-
-    changed_partition_ids = {pointer.partition_id for pointer in current_pointers.values()}
-    existing_identity_rows = _load_identities_for_partitions(
-        db, participant_id, metric, changed_partition_ids
-    )
     published_by_date: dict[date, DatasetPartition] = {}
     for local_day in sorted(changed_dates):
         rows = reconciled.get(local_day, ())
@@ -413,16 +475,13 @@ def _publish_metric(
             input_lineage,
         )
     db.flush()
-    _refresh_current_identities(
-        db,
-        participant_id,
-        metric,
+    _link_current_source_identities(
+        identities,
         reconciled,
-        existing_identity_rows,
         published_by_date,
         current_pointers,
     )
-    return len(published_by_date), deduplicated
+    return len(published_by_date), deduplicated + canonical_deduplicated
 
 
 def _load_identities(
@@ -457,14 +516,8 @@ def _load_current_pointers(
     participant_id: uuid.UUID,
     metric: PartitionMetric,
     candidate_dates: set[date],
-    identity_partition_ids: set[uuid.UUID],
 ) -> dict[date, CurrentDatasetPartition]:
-    conditions = []
-    if candidate_dates:
-        conditions.append(CurrentDatasetPartition.local_date.in_(candidate_dates))
-    if identity_partition_ids:
-        conditions.append(CurrentDatasetPartition.partition_id.in_(identity_partition_ids))
-    if not conditions:
+    if not candidate_dates:
         return {}
     statement = (
         select(CurrentDatasetPartition)
@@ -472,7 +525,7 @@ def _load_current_pointers(
         .where(
             CurrentDatasetPartition.participant_id == participant_id,
             CurrentDatasetPartition.metric == metric,
-            or_(*conditions),
+            CurrentDatasetPartition.local_date.in_(sorted(candidate_dates)),
         )
         .with_for_update()
     )
@@ -487,7 +540,11 @@ def _read_current_rows(
 ) -> dict[date, list[StepInterval] | list[HeartRateSample]]:
     rows: dict[date, list[StepInterval] | list[HeartRateSample]] = {}
     for local_day, pointer in pointers.items():
-        partition = db.get(DatasetPartition, pointer.partition_id)
+        partition = db.scalar(
+            select(DatasetPartition)
+            .execution_options(populate_existing=True)
+            .where(DatasetPartition.id == pointer.partition_id)
+        )
         if partition is None:
             raise PublicationValidationError("A current partition pointer is invalid.")
         if metric == PartitionMetric.STEPS:
@@ -502,17 +559,18 @@ def _read_current_rows(
     return rows
 
 
-def _reconcile_rows(
-    metric: PartitionMetric,
-    original_rows: dict[date, list[StepInterval] | list[HeartRateSample]],
+def _select_metric_candidates(
     incoming: Sequence[StepInterval] | Sequence[HeartRateSample],
-    identities: dict[tuple[str, str], CurrentObservationIdentity],
-) -> tuple[dict[date, list[StepInterval] | list[HeartRateSample]], int]:
-    """Reconcile source revisions before resolving cross-source equivalence/conflict."""
+    existing: dict[tuple[str, str], CurrentObservationIdentity],
+) -> tuple[list[StepInterval] | list[HeartRateSample], int]:
+    """Select one authoritative input version per logical source key.
 
-    rows = {local_day: list(values) for local_day, values in original_rows.items()}
-    all_rows = [row for values in rows.values() for row in values]
-    by_identity = {(row.source_origin, row.source_key): row for row in all_rows}
+    Cross-source choices happen only after this step.  A source's losing display
+    candidate still receives a private snapshot/index row below, so it can be
+    revealed when another source later revises away.
+    """
+
+    selected: dict[tuple[str, str], StepInterval | HeartRateSample] = {}
     deduplicated = 0
     for candidate in sorted(
         incoming,
@@ -524,52 +582,104 @@ def _reconcile_rows(
         ),
     ):
         key = (candidate.source_origin, candidate.source_key)
-        existing = by_identity.get(key)
-        identity = identities.get(key)
-        existing_revision = (
-            identity.source_revision
-            if identity is not None
-            else (existing.source_revision if existing is not None else None)
-        )
-        if existing_revision is None:
-            by_identity[key] = candidate
+        prior = selected.get(key)
+        if prior is None:
+            selected[key] = candidate
             continue
-        if candidate.source_revision > existing_revision:
-            by_identity[key] = candidate
-            continue
-        if candidate.source_revision < existing_revision:
+        if candidate.source_revision > prior.source_revision:
+            selected[key] = candidate
             deduplicated += 1
             continue
-        if existing is None:
-            by_identity[key] = candidate
-            continue
-        if _measurement_digest(candidate) == _measurement_digest(existing):
+        if candidate.source_revision < prior.source_revision:
             deduplicated += 1
             continue
-        winner, loser = _deterministic_winner(existing, candidate)
-        by_identity[key] = _with_lineage(
-            winner,
-            _source_reference(loser),
-            conflict=True,
-            additional_input_lineage=loser.input_lineage,
-        )
+        if _measurement_digest(candidate) == _measurement_digest(prior):
+            deduplicated += 1
+            continue
+        winner, _ = _deterministic_winner(prior, candidate)
+        selected[key] = replace(winner, quality_flags=winner.quality_flags | QUALITY_CONFLICT)
         deduplicated += 1
 
-    reconciled_by_date: dict[date, list[StepInterval] | list[HeartRateSample]] = {}
-    for row in by_identity.values():
-        reconciled_by_date.setdefault(row.local_date, []).append(row)
+    accepted: list[StepInterval | HeartRateSample] = []
+    for key, candidate in selected.items():
+        identity = existing.get(key)
+        if identity is None or candidate.source_revision > identity.source_revision:
+            accepted.append(candidate)
+            continue
+        if candidate.source_revision < identity.source_revision:
+            deduplicated += 1
+            continue
+        candidate_digest = _measurement_digest(candidate)
+        if candidate_digest == identity.semantic_digest:
+            deduplicated += 1
+            continue
+        if candidate_digest < identity.semantic_digest:
+            accepted.append(
+                replace(candidate, quality_flags=candidate.quality_flags | QUALITY_CONFLICT)
+            )
+        else:
+            deduplicated += 1
+    return accepted, deduplicated
+
+
+def _canonicalize_metric(
+    metric: PartitionMetric,
+    source_rows: Sequence[StepInterval] | Sequence[HeartRateSample],
+) -> tuple[dict[date, list[StepInterval] | list[HeartRateSample]], int]:
+    """Resolve canonical display rows from all current source candidates in scope."""
+
     if metric == PartitionMetric.STEPS:
-        flattened = [row for values in reconciled_by_date.values() for row in values]
-        resolved, added_deduplicated = _resolve_step_overlaps(flattened)
+        resolved, deduplicated = _resolve_step_overlaps(list(source_rows))
     else:
-        flattened = [row for values in reconciled_by_date.values() for row in values]
-        resolved, added_deduplicated = _resolve_heart_rate_collisions(flattened)
+        resolved, deduplicated = _resolve_heart_rate_collisions(list(source_rows))
     final: dict[date, list[StepInterval] | list[HeartRateSample]] = {}
     for row in resolved:
         final.setdefault(row.local_date, []).append(row)
     for values in final.values():
         values.sort(key=_row_sort_key)
-    return final, deduplicated + added_deduplicated
+    return final, deduplicated
+
+
+def _group_metric_rows(
+    rows: Sequence[StepInterval] | Sequence[HeartRateSample],
+) -> dict[date, list[StepInterval] | list[HeartRateSample]]:
+    grouped: dict[date, list[StepInterval] | list[HeartRateSample]] = {}
+    for row in rows:
+        grouped.setdefault(row.local_date, []).append(row)
+    return grouped
+
+
+def _link_current_source_identities(
+    identities: Sequence[CurrentObservationIdentity],
+    reconciled: dict[date, list[StepInterval] | list[HeartRateSample]],
+    published_by_date: dict[date, DatasetPartition],
+    current_pointers: dict[date, CurrentDatasetPartition],
+) -> None:
+    """Point every current source candidate at the canonical partition it informs."""
+
+    partitions_by_date = {
+        local_day: partition.id for local_day, partition in published_by_date.items()
+    }
+    partitions_by_date.update(
+        {
+            local_day: pointer.partition_id
+            for local_day, pointer in current_pointers.items()
+            if local_day not in partitions_by_date
+        }
+    )
+    canonical_partitions: dict[str, uuid.UUID] = {}
+    for local_day, rows in reconciled.items():
+        partition_id = partitions_by_date.get(local_day)
+        if partition_id is None:
+            continue
+        for row in rows:
+            canonical_partitions[_source_reference(row)] = partition_id
+            for source_reference in row.lineage:
+                canonical_partitions[source_reference] = partition_id
+    for identity in identities:
+        identity.partition_id = canonical_partitions.get(
+            f"{identity.source_origin}:{identity.source_key}"
+        )
 
 
 def _resolve_step_overlaps(rows: list[StepInterval]) -> tuple[list[StepInterval], int]:
@@ -806,19 +916,32 @@ def _publish_sleep_sessions(
                 continue
         accepted.append((candidate, pointer, existing))
 
+    # A replacement may move a source session far away.  Load exact peers of
+    # both its old and new physical intervals so every local date whose
+    # canonical choice can change receives an atomically rebuilt summary.
+    exact_intervals = {
+        (candidate.start_time_utc, candidate.end_time_utc) for candidate, _, _ in accepted
+    }
+    exact_intervals.update(
+        (existing.start_time_utc, existing.end_time_utc)
+        for _, _, existing in accepted
+        if existing is not None
+    )
+    current.update(_load_exact_current_sleep_peers(db, participant_id, exact_intervals))
     _validate_sleep_overlaps(current, accepted)
     published = 0
     for candidate, pointer, existing in accepted:
         candidate_digest = _sleep_digest(candidate)
+        exact_intervals_for_candidate = {
+            (candidate.start_time_utc, candidate.end_time_utc),
+        }
         if existing is not None:
             affected_days.add(existing.end_local_date)
+            exact_intervals_for_candidate.add((existing.start_time_utc, existing.end_time_utc))
         affected_days.update(
             revision.end_local_date
             for _, revision in current.values()
-            if (
-                revision.start_time_utc == candidate.start_time_utc
-                and revision.end_time_utc == candidate.end_time_utc
-            )
+            if (revision.start_time_utc, revision.end_time_utc) in exact_intervals_for_candidate
         )
         revision = _next_sleep_revision(
             db, participant_id, candidate.source_origin, candidate.source_key
@@ -941,6 +1064,38 @@ def _load_relevant_current_sleep_sessions(
     for pointer, revision in db.execute(statement).unique():
         result[(pointer.source_origin, pointer.source_key)] = (pointer, revision)
     return result
+
+
+def _load_exact_current_sleep_peers(
+    db: OrmSession,
+    participant_id: uuid.UUID,
+    intervals: set[tuple[datetime, datetime]],
+) -> dict[tuple[str, str], tuple[CurrentSleepSession, SleepSessionRevision]]:
+    """Lock exact source peers for both sides of a moved sleep replacement."""
+
+    if not intervals:
+        return {}
+    statement = (
+        select(CurrentSleepSession, SleepSessionRevision)
+        .execution_options(populate_existing=True)
+        .join(
+            SleepSessionRevision,
+            SleepSessionRevision.id == CurrentSleepSession.session_revision_id,
+        )
+        .options(selectinload(SleepSessionRevision.stages))
+        .where(
+            CurrentSleepSession.participant_id == participant_id,
+            tuple_(
+                SleepSessionRevision.start_time_utc,
+                SleepSessionRevision.end_time_utc,
+            ).in_(sorted(intervals)),
+        )
+        .with_for_update(of=CurrentSleepSession)
+    )
+    return {
+        (pointer.source_origin, pointer.source_key): (pointer, revision)
+        for pointer, revision in db.execute(statement).unique()
+    }
 
 
 def _validate_sleep_overlaps(
@@ -1323,90 +1478,6 @@ def _next_sleep_revision(
         )
         or 0
     ) + 1
-
-
-def _load_identities_for_partitions(
-    db: OrmSession,
-    participant_id: uuid.UUID,
-    metric: PartitionMetric,
-    partition_ids: set[uuid.UUID],
-) -> dict[tuple[str, str], CurrentObservationIdentity]:
-    if not partition_ids:
-        return {}
-    return {
-        (identity.source_origin, identity.source_key): identity
-        for identity in db.scalars(
-            select(CurrentObservationIdentity)
-            .where(
-                CurrentObservationIdentity.participant_id == participant_id,
-                CurrentObservationIdentity.metric == metric,
-                CurrentObservationIdentity.partition_id.in_(partition_ids),
-            )
-            .with_for_update()
-        )
-    }
-
-
-def _refresh_current_identities(
-    db: OrmSession,
-    participant_id: uuid.UUID,
-    metric: PartitionMetric,
-    reconciled: dict[date, list[StepInterval] | list[HeartRateSample]],
-    existing: dict[tuple[str, str], CurrentObservationIdentity],
-    published_by_date: dict[date, DatasetPartition],
-    current_pointers: dict[date, CurrentDatasetPartition],
-) -> None:
-    final = {
-        (row.source_origin, row.source_key): row for rows in reconciled.values() for row in rows
-    }
-    for key, identity in existing.items():
-        row = final.get(key)
-        if row is None:
-            db.delete(identity)
-            continue
-        partition = published_by_date.get(row.local_date)
-        if partition is None:
-            pointer = current_pointers.get(row.local_date)
-            partition_id = pointer.partition_id if pointer is not None else None
-        else:
-            partition_id = partition.id
-        identity.source_revision = row.source_revision
-        identity.semantic_digest = _measurement_digest(row)
-        identity.local_date = row.local_date
-        identity.partition_id = partition_id
-    existing_keys = set(existing)
-    for key, row in final.items():
-        if key in existing_keys:
-            continue
-        partition = published_by_date.get(row.local_date)
-        if partition is None:
-            pointer = current_pointers.get(row.local_date)
-            partition_id = pointer.partition_id if pointer is not None else None
-        else:
-            partition_id = partition.id
-        db.add(
-            CurrentObservationIdentity(
-                participant_id=participant_id,
-                metric=metric,
-                source_origin=row.source_origin,
-                source_key=row.source_key,
-                source_revision=row.source_revision,
-                semantic_digest=_measurement_digest(row),
-                local_date=row.local_date,
-                partition_id=partition_id,
-            )
-        )
-
-
-def _refresh_identity_revisions_without_partition_changes(
-    db: OrmSession,
-    identities: dict[tuple[str, str], CurrentObservationIdentity],
-    incoming: Sequence[StepInterval] | Sequence[HeartRateSample],
-) -> None:
-    for row in incoming:
-        identity = identities.get((row.source_origin, row.source_key))
-        if identity is not None and row.source_revision > identity.source_revision:
-            identity.source_revision = row.source_revision
 
 
 def _measurement_digest(row: StepInterval | HeartRateSample) -> str:

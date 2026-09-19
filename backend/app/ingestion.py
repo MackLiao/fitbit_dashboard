@@ -568,11 +568,19 @@ def build_sample_archive(*, source: str = "fieldwork-sample", seed: str = "sampl
     }
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("manifest.json", json.dumps(manifest, separators=(",", ":")))
+        # ZIP defaults stamp each member with local wall time, which makes an
+        # otherwise deterministic mock sync produce a new raw digest every two
+        # seconds.  Fixed metadata keeps repeated demonstration collection
+        # byte-for-byte idempotent.
+        def write_member(name: str, payload: str) -> None:
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            archive.writestr(info, payload, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+
+        write_member("manifest.json", json.dumps(manifest, separators=(",", ":")))
         for name, lines in records.items():
-            archive.writestr(
-                name, "\n".join(json.dumps(line, separators=(",", ":")) for line in lines)
-            )
+            write_member(name, "\n".join(json.dumps(line, separators=(",", ":")) for line in lines))
     return buffer.getvalue()
 
 

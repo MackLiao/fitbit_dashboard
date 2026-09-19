@@ -756,6 +756,46 @@ class CurrentDatasetPartition(Base):
     )
 
 
+class SourceObservationSnapshot(Base):
+    """Immutable private source-row batch used by bounded current-source reconciliation.
+
+    Display partitions intentionally contain only canonical observations.  This
+    private typed Parquet inventory retains each current source candidate so a
+    later revision of a canonical winner can reveal an unchanged peer without
+    rereading historic canonical files or fabricating the peer's payload.
+    """
+
+    __tablename__ = "source_observation_snapshots"
+    __table_args__ = (
+        CheckConstraint("row_count > 0", name="ck_source_observation_snapshots_positive_rows"),
+        CheckConstraint(
+            "relative_path NOT LIKE '/%'", name="ck_source_observation_snapshots_relative_path"
+        ),
+        Index(
+            "ix_source_observation_snapshots_lookup",
+            "participant_id",
+            "metric",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    participant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("participants.id", ondelete="RESTRICT"), nullable=False
+    )
+    metric: Mapped[PartitionMetric] = mapped_column(partition_metric_enum, nullable=False)
+    relative_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    content_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    provenance: Mapped[ProvenanceKind] = mapped_column(provenance_kind_enum, nullable=False)
+    raw_contribution_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("raw_contributions.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
 class CurrentObservationIdentity(Base):
     """Private lightweight source-key index for bounded replacement reconciliation."""
 
@@ -768,7 +808,30 @@ class CurrentObservationIdentity(Base):
             "source_key",
             name="uq_current_observation_identities_source_key",
         ),
+        CheckConstraint(
+            "source_row_index IS NULL OR source_row_index >= 0",
+            name="ck_current_observation_identities_snapshot_row_index",
+        ),
         Index("ix_current_observation_identities_partition", "partition_id"),
+        Index(
+            "ix_current_observation_identities_date",
+            "participant_id",
+            "metric",
+            "local_date",
+        ),
+        Index(
+            "ix_current_observation_identities_interval",
+            "participant_id",
+            "metric",
+            "start_time_utc",
+            "end_time_utc",
+        ),
+        Index(
+            "ix_current_observation_identities_sample",
+            "participant_id",
+            "metric",
+            "sample_time_utc",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -781,6 +844,13 @@ class CurrentObservationIdentity(Base):
     source_revision: Mapped[int] = mapped_column(BigInteger, nullable=False)
     semantic_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     local_date: Mapped[date] = mapped_column(Date, nullable=False)
+    source_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("source_observation_snapshots.id", ondelete="RESTRICT")
+    )
+    source_row_index: Mapped[int | None] = mapped_column(Integer)
+    start_time_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    end_time_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sample_time_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     partition_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("dataset_partitions.id", ondelete="SET NULL")
     )

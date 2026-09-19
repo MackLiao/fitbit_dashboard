@@ -12,7 +12,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
@@ -132,12 +132,16 @@ def map_google_steps(data_point: dict[str, Any], *, source_origin: str) -> StepI
             "Google Health steps interval exceeds the supported 36-hour duration"
         )
     count = _int64(steps.get("count"), "steps.count")
+    start_utc = start.astimezone(UTC)
+    end_utc = end.astimezone(UTC)
+    start_offset = _observed_offset(interval.get("startUtcOffset"), "steps.startUtcOffset")
+    end_offset = _observed_offset(interval.get("endUtcOffset"), "steps.endUtcOffset")
     return StepInterval(
-        start_time_utc=start.astimezone(UTC),
-        end_time_utc=end.astimezone(UTC),
-        start_offset_seconds=_offset(interval.get("startUtcOffset"), start, "steps.startUtcOffset"),
-        end_offset_seconds=_offset(interval.get("endUtcOffset"), end, "steps.endUtcOffset"),
-        local_date=start.date(),
+        start_time_utc=start_utc,
+        end_time_utc=end_utc,
+        start_offset_seconds=start_offset,
+        end_offset_seconds=end_offset,
+        local_date=_local_date(start_utc, start_offset),
         count=count,
         source_key=_source_key(
             data_point,
@@ -154,10 +158,12 @@ def map_google_heart_rate(data_point: dict[str, Any], *, source_origin: str) -> 
     sample_time = _object(heart_rate.get("sampleTime"), "heartRate.sampleTime")
     sample = _time(sample_time.get("physicalTime"), "heartRate.sampleTime.physicalTime")
     bpm = _int64(heart_rate.get("beatsPerMinute"), "heartRate.beatsPerMinute")
+    sample_utc = sample.astimezone(UTC)
+    offset = _observed_offset(sample_time.get("utcOffset"), "heartRate.sampleTime.utcOffset")
     return HeartRateSample(
-        sample_time_utc=sample.astimezone(UTC),
-        offset_seconds=_offset(heart_rate.get("utcOffset"), sample, "heartRate.utcOffset"),
-        local_date=sample.date(),
+        sample_time_utc=sample_utc,
+        offset_seconds=offset,
+        local_date=_local_date(sample_utc, offset),
         beats_per_minute=bpm,
         source_key=_source_key(data_point, "heart-rate", {"time": sample.isoformat(), "bpm": bpm}),
         source_revision=_source_revision(data_point),
@@ -176,30 +182,40 @@ def map_google_sleep(data_point: dict[str, Any], *, source_origin: str) -> Sleep
         raise ProviderProtocolError(
             "Google Health sleep interval exceeds the supported 36-hour duration"
         )
+    sleep_type = sleep.get("type")
+    if type(sleep_type) is not str or sleep_type.upper() not in {"CLASSIC", "STAGES"}:
+        raise ProviderProtocolError("sleep.type must be CLASSIC or STAGES")
+    normalized_sleep_type = sleep_type.lower()
     metadata = sleep.get("metadata", {})
     if type(metadata) is not dict:
         raise ProviderProtocolError("sleep.metadata must be an object")
     processed = metadata.get("processed", False)
     if type(processed) is not bool:
         raise ProviderProtocolError("sleep.metadata.processed must be a boolean")
-    stages_status = _sleep_stages_status(metadata.get("stagesStatus"), processed)
     raw_stages = sleep.get("stages", [])
     if type(raw_stages) is not list:
         raise ProviderProtocolError("sleep.stages must be a list")
+    stages_status = _sleep_stages_status(
+        metadata.get("stagesStatus"),
+        processed,
+        sleep_type=normalized_sleep_type,
+        has_segments=bool(raw_stages),
+    )
     if stages_status != "available" and raw_stages:
         raise ProviderProtocolError("pending or unavailable sleep stages must not contain records")
     stages = tuple(_map_google_stage(stage, start, end) for stage in raw_stages)
-    sleep_type = sleep.get("type")
-    if type(sleep_type) is not str or sleep_type.upper() not in {"CLASSIC", "STAGES"}:
-        raise ProviderProtocolError("sleep.type must be CLASSIC or STAGES")
     summary = _google_sleep_summary(sleep)
+    start_utc = start.astimezone(UTC)
+    end_utc = end.astimezone(UTC)
+    start_offset = _observed_offset(interval.get("startUtcOffset"), "sleep.startUtcOffset")
+    end_offset = _observed_offset(interval.get("endUtcOffset"), "sleep.endUtcOffset")
     return SleepSession(
-        start_time_utc=start.astimezone(UTC),
-        end_time_utc=end.astimezone(UTC),
-        start_offset_seconds=_offset(interval.get("startUtcOffset"), start, "sleep.startUtcOffset"),
-        end_offset_seconds=_offset(interval.get("endUtcOffset"), end, "sleep.endUtcOffset"),
-        end_local_date=end.date(),
-        sleep_type=sleep_type.lower(),
+        start_time_utc=start_utc,
+        end_time_utc=end_utc,
+        start_offset_seconds=start_offset,
+        end_offset_seconds=end_offset,
+        end_local_date=_local_date(end_utc, end_offset),
+        sleep_type=normalized_sleep_type,
         processed=processed,
         stages_status=stages_status,
         source_key=_source_key(
@@ -207,7 +223,7 @@ def map_google_sleep(data_point: dict[str, Any], *, source_origin: str) -> Sleep
             "sleep",
             {"start": start.isoformat(), "end": end.isoformat(), "type": sleep_type.upper()},
         ),
-        source_revision=_source_revision(data_point),
+        source_revision=_source_revision(sleep),
         source_origin=source_origin,
         stages=stages,
         summary=summary,
@@ -228,15 +244,26 @@ def _map_google_stage(raw: Any, session_start: datetime, session_end: datetime) 
     if type(stage_type) is not str:
         raise ProviderProtocolError("sleep.stage.type must be a string")
     normalized_type = stage_type.lower()
-    if normalized_type not in {"awake", "deep", "light", "rem", "unknown"}:
+    # CLASSIC carries ASLEEP/RESTLESS, whereas STAGES carries LIGHT/REM/DEEP.
+    # Keep both reviewed representations intact; any other provider value remains
+    # explicitly unknown instead of being treated as a fabricated zero-duration state.
+    if normalized_type not in {
+        "awake",
+        "asleep",
+        "restless",
+        "deep",
+        "light",
+        "rem",
+        "unknown",
+    }:
         normalized_type = "unknown"
     return SleepStage(
         start_time_utc=start.astimezone(UTC),
         end_time_utc=end.astimezone(UTC),
-        start_offset_seconds=_offset(
-            stage.get("startUtcOffset"), start, "sleep.stage.startUtcOffset"
+        start_offset_seconds=_observed_offset(
+            stage.get("startUtcOffset"), "sleep.stage.startUtcOffset"
         ),
-        end_offset_seconds=_offset(stage.get("endUtcOffset"), end, "sleep.stage.endUtcOffset"),
+        end_offset_seconds=_observed_offset(stage.get("endUtcOffset"), "sleep.stage.endUtcOffset"),
         stage_type=normalized_type,
     )
 
@@ -253,21 +280,45 @@ def _google_sleep_summary(sleep: dict[str, Any]) -> dict[str, int] | None:
     }
 
 
-def _sleep_stages_status(value: Any, processed: bool) -> str:
+def _sleep_stages_status(
+    value: Any,
+    processed: bool,
+    *,
+    sleep_type: str,
+    has_segments: bool,
+) -> str:
+    """Map Google's processing outcome to the app's availability contract.
+
+    ``metadata.stagesStatus`` reports the STAGES algorithm outcome.  It cannot
+    invalidate usable CLASSIC ASLEEP/RESTLESS segments, which are a separate
+    representation and remain available when present on a processed session.
+    """
+
+    statuses = {
+        "STAGES_STATE_UNSPECIFIED",
+        "REJECTED_COVERAGE",
+        "REJECTED_MAX_GAP",
+        "REJECTED_START_GAP",
+        "REJECTED_END_GAP",
+        "REJECTED_NAP",
+        "REJECTED_SERVER",
+        "TIMEOUT",
+        "SUCCEEDED",
+        "PROCESSING_INTERNAL_ERROR",
+    }
     if value is None:
-        return "unavailable" if processed else "pending"
-    if type(value) is not str:
+        normalized = "STAGES_STATE_UNSPECIFIED"
+    elif type(value) is str:
+        normalized = value.upper()
+    else:
         raise ProviderProtocolError("sleep.metadata.stagesStatus must be a string")
-    normalized = value.upper().removeprefix("STAGES_STATUS_")
-    mapping = {"AVAILABLE": "available", "PENDING": "pending", "UNAVAILABLE": "unavailable"}
-    if normalized not in mapping:
+    if normalized not in statuses:
         raise ProviderProtocolError("sleep.metadata.stagesStatus is unsupported")
-    status = mapping[normalized]
-    if status == "available" and not processed:
-        raise ProviderProtocolError("available sleep stages require processed true")
-    if status == "pending" and processed:
-        raise ProviderProtocolError("pending sleep stages require processed false")
-    return status
+    if not processed:
+        return "pending"
+    if sleep_type == "classic" and has_segments:
+        return "available"
+    return "available" if normalized == "SUCCEEDED" else "unavailable"
 
 
 def _source_key(data_point: dict[str, Any], measure: str, fallback: dict[str, Any]) -> str:
@@ -318,7 +369,13 @@ def _int64(value: Any, field: str) -> int:
     return parsed
 
 
-def _offset(value: Any, instant: datetime, field: str) -> int:
+def _observed_offset(value: Any, field: str) -> int:
+    """Validate the independent observed civil offset supplied by Google.
+
+    The REST API serializes Timestamp fields in UTC (``Z``), so comparing this
+    duration to the textual timestamp offset would reject valid responses.
+    """
+
     if type(value) is not str:
         raise ProviderProtocolError(f"{field} must be a duration string")
     match = _DURATION_SECONDS.fullmatch(value)
@@ -327,8 +384,8 @@ def _offset(value: Any, instant: datetime, field: str) -> int:
     seconds = int(match.group(1))
     if not -64_800 <= seconds <= 64_800:
         raise ProviderProtocolError(f"{field} is outside supported offset bounds")
-    actual_offset = instant.utcoffset()
-    actual = int(actual_offset.total_seconds()) if actual_offset is not None else None
-    if actual != seconds:
-        raise ProviderProtocolError(f"{field} does not match its timestamp offset")
     return seconds
+
+
+def _local_date(instant: datetime, offset_seconds: int) -> date:
+    return (instant.astimezone(UTC) + timedelta(seconds=offset_seconds)).date()

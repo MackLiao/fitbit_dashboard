@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import io
+import json
+import zipfile
 from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import select
@@ -175,6 +178,70 @@ def test_mock_source_sync_uses_the_same_publication_path_and_updates_safe_status
         assert job is not None and job.status == JobStatus.SUCCEEDED
         assert raw is not None and raw.kind == ContributionKind.SOURCE_SYNC
         assert current is not None
+
+
+def test_uploaded_manifest_identity_cannot_replace_an_independent_mock_connection(
+    app, tmp_path
+) -> None:
+    """A source label is never trusted as a provider connection namespace."""
+
+    storage = PrivateStorage(tmp_path)
+    with app.state.session_factory() as session:
+        study = create_study(session, "WORK-SOURCE-NAMESPACE")
+        user = create_user(session, "worker-source-namespace@example.test")
+        participant, _ = create_participant(session, user, study, code="P-WORK-SOURCE-NAMESPACE")
+        source = SourceConnection(
+            participant_id=participant.id,
+            provider=SourceProvider.MOCK,
+            status=SourceConnectionStatus.ACTIVE,
+            next_sync_at=datetime.now(UTC),
+        )
+        session.add(source)
+        session.flush()
+        create_source_sync_job(session, participant.id, source.id)
+        mock_claim = claim_next_job(session, now=datetime.now(UTC))
+        assert mock_claim is not None
+        participant_id = participant.id
+        session.commit()
+
+    assert (
+        process_claimed_job(app.state.session_factory, storage, mock_claim, allow_mock=True).status
+        == JobStatus.SUCCEEDED
+    )
+
+    archive = build_sample_archive(source="fieldwork-mock")
+    with zipfile.ZipFile(io.BytesIO(archive)) as source_archive:
+        manifest = source_archive.read("manifest.json")
+        step = json.loads(source_archive.read("steps.ndjson"))
+    step["start_time"] = "2026-03-18T09:00:00-07:00"
+    step["end_time"] = "2026-03-18T09:30:00-07:00"
+    step["source_revision"] = 2
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as altered_archive:
+        altered_archive.writestr("manifest.json", manifest)
+        altered_archive.writestr("steps.ndjson", json.dumps(step))
+        altered_archive.writestr("heart-rate.ndjson", "")
+        altered_archive.writestr("sleep.ndjson", "")
+
+    with app.state.session_factory() as session:
+        _, upload_claim = _queue_archive(session, participant_id, storage, payload.getvalue())
+        session.commit()
+    assert (
+        process_claimed_job(
+            app.state.session_factory, storage, upload_claim, allow_mock=True
+        ).status
+        == JobStatus.SUCCEEDED
+    )
+
+    with app.state.session_factory() as session:
+        old = select_current_dataset(
+            session, participant_id, PartitionMetric.STEPS, date(2026, 3, 8)
+        )
+        newer_upload = select_current_dataset(
+            session, participant_id, PartitionMetric.STEPS, date(2026, 3, 18)
+        )
+        assert old is not None
+        assert newer_upload is not None and newer_upload.partition.provenance.value == "upload"
 
 
 def test_worker_rechecks_a_source_disconnection_between_fetch_and_publication(

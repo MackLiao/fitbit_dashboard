@@ -129,6 +129,14 @@ partition/summary or sleep-day summary is rebuilt or removed together with the
 new one. Prior immutable revisions remain available for a later reproducible
 export layer.
 
+Before source-key replacement, Fieldwork qualifies the logical source origin on
+the server. A connected sync uses its provider plus private connection ID; an
+upload uses a stable SHA-256 namespace derived from its declared archive
+label/origin. The raw contribution ID is never part of that namespace, so a
+later upload can revise its own observations while an upload cannot replace a
+same-named connected-provider observation. These private identities are not
+API fields.
+
 Cross-source reconciliation never sums overlaps. Exact equivalent step
 intervals, heart-rate samples at the same UTC instant, and sleep sessions with
 the same UTC start/end can collapse to one canonical current observation while
@@ -137,8 +145,9 @@ semantic SHA-256 digest deterministically and increment a conflict flag/count;
 partial step or sleep overlap rejects the whole publication with an actionable
 error. If equivalent sleep sources report different end-local dates, the one
 deterministic canonical session supplies the visible end date and the duplicate
-date's current summary is removed. Equal timestamps alone are not a source
-logical identity.
+date's current summary is removed; when that canonical source later moves, the
+formerly hidden peer date is rebuilt together with its summary. Equal timestamps
+alone are not a source logical identity.
 
 Heart-rate daily mean is `sum(recorded bpm) / observed sample count`: every
 observed sample has equal weight, and it is never substituted with resting HR.
@@ -155,6 +164,16 @@ the private `normalized/` root. Raw archives/responses are beneath `raw/`, and
 future exports use `exports/`. Database rows store only server-generated
 relative paths. Directories created by Fieldwork are mode 0700 and files mode
 0600, independent of a permissive process umask.
+
+Canonical partitions intentionally hold only the displayed observation. A
+separate immutable typed Parquet source-snapshot batch preserves every current
+source candidate, including an equivalent or conflicting candidate that loses
+canonical precedence. The current-source index stores its snapshot row ordinal,
+digest, metric time bounds, and private source identity. On a replacement,
+Fieldwork reads only the indexed candidates in the affected local-date window
+and their fixed-size Parquet row groups, then rebuilds all affected current
+partitions and summaries atomically. Snapshot relative paths and digests remain
+internal recovery-inventory data; they are never sent in receipts or APIs.
 
 Each Parquet row carries server-derived input lineage `(provenance,
 raw_contribution_id)` internally. Rebuilt partitions and summaries aggregate
@@ -175,12 +194,14 @@ demo history uses `publish_demo_daily_summary(...)`, explicit
 Publishing raw data for the same date/metric replaces that demo-only current
 summary atomically.
 
-To keep reconciliation bounded, Fieldwork indexes source logical identities and
-loads only their current partitions plus three neighboring local dates. The
-36-hour interval cap and ±18-hour offset cap make this sufficient for physical
-overlap checks; it is not a whole-participant Parquet reconciliation pass. The
-planned three-year demo history therefore remains daily-only except for selected
-raw windows.
+To keep reconciliation bounded, Fieldwork indexes current source logical
+identities and loads only their source snapshots plus three neighboring local
+dates. The 36-hour interval cap and ±18-hour offset cap make this sufficient
+for physical overlap checks; it is not a whole-participant reconciliation pass.
+There is a 200,000 current-source-row cap per publication window. Native raw
+history across a full three-year participant record has not been benchmarked;
+the planned three-year demo history remains daily-only except for selected raw
+windows.
 
 ## Provider boundary
 
@@ -193,10 +214,18 @@ The Google Health v4 adapter currently contains a controlled schema mapper and
 bounded HTTP pagination only. It maps step intervals, heart-rate sample times,
 sleep intervals/stages, optional data-point names, original offsets, and
 `sleep.summary.minutesAsleep`; it caps steps/heart-rate pages at 10,000 and
-sleep pages at 25. No OAuth flow, token storage, credential transport, account
-linking, or live worker wiring exists. Runtime capability metadata therefore
-reports live Google collection unavailable, and production refuses
-`GOOGLE_HEALTH_ENABLED=true` instead of pretending a mock source is live.
+sleep pages at 25. Google serializes Timestamp values as UTC `Z` values, with
+observed offsets supplied separately (`heartRate.sampleTime.utcOffset` for HR).
+The mapper computes local dates from the UTC instant plus that observed offset;
+it does not require a textual timestamp offset match. Sleep revision times are
+read from `sleep.updateTime` / `sleep.createTime`. Google's `stagesStatus` is a
+STAGES-algorithm outcome: a processed CLASSIC session with actual
+ASLEEP/RESTLESS segments remains available even when that outcome is
+`REJECTED_*`; unprocessed sessions remain pending. No OAuth flow, token
+storage, credential transport, account linking, or live worker wiring exists.
+Runtime capability metadata therefore reports live Google collection
+unavailable, and production refuses `GOOGLE_HEALTH_ENABLED=true` instead of
+pretending a mock source is live.
 
 The sleep fallback follows the [Google Health v4 sleep summary
 reference](https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#Sleep.SleepSummary): classic summaries count ASLEEP time, and staged

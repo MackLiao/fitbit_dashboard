@@ -14,6 +14,7 @@ from app.models import (
     ContributionKind,
     CurrentDailySummary,
     CurrentDatasetPartition,
+    CurrentObservationIdentity,
     CurrentSleepSession,
     DailySummaryRevision,
     DatasetPartition,
@@ -103,7 +104,15 @@ def _step(
     )
 
 
-def _hr(local_day: date, *, key: str = "hr", bpm: int = 70, minute: int = 5) -> HeartRateSample:
+def _hr(
+    local_day: date,
+    *,
+    key: str = "hr",
+    bpm: int = 70,
+    minute: int = 5,
+    revision: int = 1,
+    source: str = "fixture-a",
+) -> HeartRateSample:
     sample = datetime(local_day.year, local_day.month, local_day.day, 16, minute, tzinfo=UTC)
     return HeartRateSample(
         sample_time_utc=sample,
@@ -111,8 +120,8 @@ def _hr(local_day: date, *, key: str = "hr", bpm: int = 70, minute: int = 5) -> 
         local_date=local_day,
         beats_per_minute=bpm,
         source_key=key,
-        source_revision=1,
-        source_origin="fixture-a",
+        source_revision=revision,
+        source_origin=source,
     )
 
 
@@ -208,7 +217,6 @@ def test_publication_keeps_zero_distinct_from_missing_and_duplicate_content_is_i
             )
             is None
         )
-
     with app.state.session_factory() as session:
         duplicate = _claim(session, participant.id, storage, "same-measurements-new-archive")
         report = publish_contribution(
@@ -387,6 +395,199 @@ def test_newer_source_revision_moves_steps_and_sleep_current_pointers_across_dat
             )
             == 2
         )
+
+
+def test_cross_source_metric_candidates_survive_canonical_source_moves(app, tmp_path) -> None:
+    """The current-source index retains every source observation, not only its display winner."""
+
+    storage = PrivateStorage(tmp_path)
+    day = date(2026, 3, 8)
+    moved_day = day + timedelta(days=10)
+    with app.state.session_factory() as session:
+        study = create_study(session, "SOURCE-SNAPSHOTS")
+        user = create_user(session, "source-snapshots@example.test")
+        participant, _ = create_participant(session, user, study, code="P-SOURCE-SNAPSHOTS")
+        initial = _claim(session, participant.id, storage, "source-snapshots-initial")
+        publish_contribution(
+            session,
+            storage,
+            initial,
+            _contribution(
+                steps=(
+                    _step(day, key="step-a", source="source-a", count=100),
+                    _step(day, key="step-b", source="source-b", count=100),
+                ),
+                heart_rate=(
+                    _hr(day, key="hr-a", source="source-a", bpm=70),
+                    _hr(day, key="hr-b", source="source-b", bpm=70),
+                ),
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        # A deterministic source winner is currently visible, while its peer
+        # remains an indexed raw candidate with its own typed snapshot location.
+        identities = list(
+            session.scalars(
+                select(CurrentObservationIdentity).where(
+                    CurrentObservationIdentity.participant_id == participant.id
+                )
+            )
+        )
+        assert len(identities) == 4
+        assert all(identity.source_snapshot_id is not None for identity in identities)
+
+        displayed_steps = select_current_dataset(
+            session, participant.id, PartitionMetric.STEPS, day
+        )
+        displayed_heart_rate = select_current_dataset(
+            session, participant.id, PartitionMetric.HEART_RATE, day
+        )
+        assert displayed_steps is not None and displayed_heart_rate is not None
+        step_winner_key = storage.read_steps(displayed_steps.partition.relative_path)[0].source_key
+        heart_rate_winner_key = storage.read_heart_rate(
+            displayed_heart_rate.partition.relative_path
+        )[0].source_key
+        assert step_winner_key in {"step-a", "step-b"}
+        assert heart_rate_winner_key in {"hr-a", "hr-b"}
+
+        replacement = _claim(session, participant.id, storage, "source-snapshots-moved")
+        publish_contribution(
+            session,
+            storage,
+            replacement,
+            _contribution(
+                steps=(
+                    _step(
+                        moved_day,
+                        key=step_winner_key,
+                        source="source-a" if step_winner_key == "step-a" else "source-b",
+                        count=100,
+                        revision=2,
+                    ),
+                ),
+                heart_rate=(
+                    _hr(
+                        moved_day,
+                        key=heart_rate_winner_key,
+                        source=("source-a" if heart_rate_winner_key == "hr-a" else "source-b"),
+                        bpm=70,
+                        revision=2,
+                    ),
+                ),
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        old_steps = select_current_dataset(session, participant.id, PartitionMetric.STEPS, day)
+        old_heart_rate = select_current_dataset(
+            session, participant.id, PartitionMetric.HEART_RATE, day
+        )
+        assert old_steps is not None and old_steps.summary.value_integer == 100
+        assert old_heart_rate is not None and old_heart_rate.summary.value_decimal == 70
+        assert select_current_dataset(session, participant.id, PartitionMetric.STEPS, moved_day)
+        assert select_current_dataset(
+            session, participant.id, PartitionMetric.HEART_RATE, moved_day
+        )
+
+
+def test_cross_source_conflict_loser_is_indexed_before_its_winner_moves(app, tmp_path) -> None:
+    storage = PrivateStorage(tmp_path)
+    day = date(2026, 3, 8)
+    moved_day = day + timedelta(days=10)
+    with app.state.session_factory() as session:
+        study = create_study(session, "SOURCE-CONFLICT")
+        user = create_user(session, "source-conflict@example.test")
+        participant, _ = create_participant(session, user, study, code="P-SOURCE-CONFLICT")
+        first = _claim(session, participant.id, storage, "source-conflict-first")
+        publish_contribution(
+            session,
+            storage,
+            first,
+            _contribution(
+                steps=(
+                    _step(day, key="winner", source="source-a", count=100),
+                    _step(day, key="loser", source="source-b", count=200),
+                ),
+                heart_rate=(
+                    _hr(day, key="hr-winner", source="source-a", bpm=70),
+                    _hr(day, key="hr-loser", source="source-b", bpm=80),
+                ),
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        loser = session.scalar(
+            select(CurrentObservationIdentity).where(
+                CurrentObservationIdentity.participant_id == participant.id,
+                CurrentObservationIdentity.source_key == "loser",
+            )
+        )
+        assert loser is not None and loser.source_snapshot_id is not None
+        heart_rate_loser = session.scalar(
+            select(CurrentObservationIdentity).where(
+                CurrentObservationIdentity.participant_id == participant.id,
+                CurrentObservationIdentity.source_key == "hr-loser",
+            )
+        )
+        assert heart_rate_loser is not None and heart_rate_loser.source_snapshot_id is not None
+        displayed = select_current_dataset(session, participant.id, PartitionMetric.STEPS, day)
+        displayed_heart_rate = select_current_dataset(
+            session, participant.id, PartitionMetric.HEART_RATE, day
+        )
+        assert displayed is not None and displayed_heart_rate is not None
+        winner = storage.read_steps(displayed.partition.relative_path)[0]
+        heart_rate_winner = storage.read_heart_rate(displayed_heart_rate.partition.relative_path)[0]
+        assert winner.source_key in {"winner", "loser"}
+        assert heart_rate_winner.source_key in {"hr-winner", "hr-loser"}
+        remaining_count = 200 if winner.source_key == "winner" else 100
+        remaining_bpm = 80 if heart_rate_winner.source_key == "hr-winner" else 70
+        second = _claim(session, participant.id, storage, "source-conflict-moved")
+        publish_contribution(
+            session,
+            storage,
+            second,
+            _contribution(
+                steps=(
+                    _step(
+                        moved_day,
+                        key=winner.source_key,
+                        source="source-a" if winner.source_key == "winner" else "source-b",
+                        count=winner.count,
+                        revision=2,
+                    ),
+                ),
+                heart_rate=(
+                    _hr(
+                        moved_day,
+                        key=heart_rate_winner.source_key,
+                        source=(
+                            "source-a"
+                            if heart_rate_winner.source_key == "hr-winner"
+                            else "source-b"
+                        ),
+                        bpm=heart_rate_winner.beats_per_minute,
+                        revision=2,
+                    ),
+                ),
+            ),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        old = select_current_dataset(session, participant.id, PartitionMetric.STEPS, day)
+        old_heart_rate = select_current_dataset(
+            session, participant.id, PartitionMetric.HEART_RATE, day
+        )
+        assert old is not None and old.summary.value_integer == remaining_count
+        assert old_heart_rate is not None and old_heart_rate.summary.value_decimal == remaining_bpm
 
 
 def test_publication_rechecks_user_authorization_before_current_pointers_change(
@@ -978,6 +1179,76 @@ def test_equivalent_sleep_with_different_end_local_dates_is_canonicalized_once(
         assert summaries[0].value_decimal == Decimal("480.0000")
         assert summaries[0].provenance == ProvenanceKind.MIXED
         assert summaries[0].conflict_count == 0
+
+
+def test_moved_canonical_sleep_rebuilds_the_former_peer_local_date(app, tmp_path) -> None:
+    storage = PrivateStorage(tmp_path)
+    day = date(2026, 3, 8)
+    peer_day = day - timedelta(days=1)
+    moved_day = day + timedelta(days=10)
+    with app.state.session_factory() as session:
+        study = create_study(session, "SLEEP-PEER-MOVE")
+        user = create_user(session, "sleep-peer-move@example.test")
+        participant, _ = create_participant(session, user, study, code="P-SLEEP-PEER-MOVE")
+        first = _claim(session, participant.id, storage, "sleep-peer-a")
+        source_a = _sleep(day, key="source-a", source="source-a")
+        publish_contribution(
+            session,
+            storage,
+            first,
+            _contribution(sleep=(source_a,)),
+            provenance=ProvenanceKind.MOCK,
+        )
+        second = _claim(session, participant.id, storage, "sleep-peer-b")
+        source_b = replace(
+            _sleep(day, key="source-b", source="source-b"),
+            start_offset_seconds=-28_800,
+            end_offset_seconds=-28_800,
+            end_local_date=peer_day,
+            stages=(
+                SleepStage(
+                    start_time_utc=source_a.start_time_utc,
+                    end_time_utc=source_a.end_time_utc,
+                    start_offset_seconds=-28_800,
+                    end_offset_seconds=-28_800,
+                    stage_type="light",
+                ),
+            ),
+        )
+        publish_contribution(
+            session,
+            storage,
+            second,
+            _contribution(sleep=(source_b,)),
+            provenance=ProvenanceKind.UPLOAD,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        assert len(select_current_sleep_sessions(session, participant.id, day)) == 1
+        assert not select_current_sleep_sessions(session, participant.id, peer_day)
+        moved = _claim(session, participant.id, storage, "sleep-peer-a-moved")
+        publish_contribution(
+            session,
+            storage,
+            moved,
+            _contribution(
+                sleep=(_sleep(moved_day, key="source-a", source="source-a", revision=2),)
+            ),
+            provenance=ProvenanceKind.MOCK,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        assert len(select_current_sleep_sessions(session, participant.id, peer_day)) == 1
+        summary = session.scalar(
+            select(CurrentDailySummary).where(
+                CurrentDailySummary.participant_id == participant.id,
+                CurrentDailySummary.metric == MetricName.SLEEP,
+                CurrentDailySummary.local_date == peer_day,
+            )
+        )
+        assert summary is not None
 
 
 def test_current_sleep_selector_never_canonicalizes_another_participants_session(

@@ -132,3 +132,32 @@ def test_upload_limit_is_rejected_before_an_oversized_multipart_request_is_accep
         files={"file": ("oversized.zip", b"x" * 4_096, "application/zip")},
     )
     assert response.status_code == 413
+
+
+def test_streamed_oversized_upload_without_content_length_has_a_413_receipt(
+    demo_app, demo_client, tmp_path
+) -> None:
+    """The stream counter must convert a parser-aborted multipart body into 413."""
+
+    demo_app.state.settings.private_storage_root = tmp_path
+    demo_app.state.settings.upload_max_bytes = 1_024
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "STREAM-LIMIT")
+        user = create_user(session, "stream-limit@example.test")
+        create_participant(session, user, study, code="P-STREAM-LIMIT")
+        session.commit()
+
+    headers = login(demo_client, "stream-limit@example.test")
+    headers["content-type"] = "multipart/form-data; boundary=review"
+    body = (
+        b"--review\r\n"
+        b'Content-Disposition: form-data; name="file"; filename="big.zip"\r\n'
+        b"Content-Type: application/zip\r\n\r\n" + b"x" * 4_096 + b"\r\n--review--\r\n"
+    )
+    response = demo_client.post(
+        "/api/patient/contributions/upload",
+        headers=headers,
+        content=iter((body[:512], body[512:])),
+    )
+    assert response.status_code == 413, response.text
+    assert response.json()["detail"] == "Upload exceeds the configured size limit."

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, date, datetime
+from time import struct_time
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -20,8 +23,16 @@ from app.providers import (
 def test_mock_provider_is_deterministic_and_uses_the_supported_archive_contract() -> None:
     connection_id = uuid.UUID("12345678-1234-5678-1234-567812345678")
 
-    first = build_mock_archive(connection_id)
-    second = build_mock_archive(connection_id)
+    with patch(
+        "zipfile.time.localtime",
+        return_value=struct_time((2026, 3, 8, 1, 0, 0, 0, 67, -1)),
+    ):
+        first = build_mock_archive(connection_id)
+    with patch(
+        "zipfile.time.localtime",
+        return_value=struct_time((2026, 3, 8, 1, 0, 2, 0, 67, -1)),
+    ):
+        second = build_mock_archive(connection_id)
     parsed = parse_synthetic_archive(first)
 
     assert first == second
@@ -31,32 +42,30 @@ def test_mock_provider_is_deterministic_and_uses_the_supported_archive_contract(
     assert len(parsed.sleep_sessions) == 1
 
 
-def test_google_schema_mapping_preserves_offsets_and_does_not_assume_optional_name_is_present() -> (
-    None
-):
+def test_google_schema_mapping_uses_observed_offsets_and_actual_sleep_nesting() -> None:
     steps = map_google_steps(
         {
             "steps": {
                 "interval": {
-                    "startTime": "2026-03-08T09:00:00-07:00",
-                    "endTime": "2026-03-08T09:30:00-07:00",
+                    "startTime": "2026-03-08T16:00:00Z",
+                    "endTime": "2026-03-08T16:30:00Z",
                     "startUtcOffset": "-25200s",
                     "endUtcOffset": "-25200s",
                 },
                 "count": "123",
             },
-            "updateTime": "2026-03-08T17:00:00Z",
         },
         source_origin="google-health-private-source",
     )
     heart_rate = map_google_heart_rate(
         {
             "heartRate": {
-                "sampleTime": {"physicalTime": "2026-11-01T01:30:00-07:00"},
-                "utcOffset": "-25200s",
+                "sampleTime": {
+                    "physicalTime": "2026-03-08T02:30:00Z",
+                    "utcOffset": "-25200s",
+                },
                 "beatsPerMinute": "72",
             },
-            "updateTime": "2026-11-01T08:30:01Z",
         },
         source_origin="google-health-private-source",
     )
@@ -65,36 +74,71 @@ def test_google_schema_mapping_preserves_offsets_and_does_not_assume_optional_na
             "name": "users/me/dataPoints/private-resource-id",
             "sleep": {
                 "interval": {
-                    "startTime": "2026-11-01T00:30:00-07:00",
-                    "endTime": "2026-11-01T01:30:00-08:00",
+                    "startTime": "2026-03-08T06:00:00Z",
+                    "endTime": "2026-03-08T14:00:00Z",
                     "startUtcOffset": "-25200s",
-                    "endUtcOffset": "-28800s",
+                    "endUtcOffset": "-25200s",
                 },
-                "type": "STAGES",
-                "metadata": {"processed": True, "stagesStatus": "AVAILABLE"},
-                "summary": {"minutesAsleep": "90"},
+                "type": "CLASSIC",
+                "metadata": {"processed": True, "stagesStatus": "REJECTED_COVERAGE"},
+                "summary": {"minutesAsleep": "420"},
+                "createTime": "2026-03-08T14:30:00Z",
+                "updateTime": "2026-03-08T15:30:00Z",
                 "stages": [
                     {
-                        "startTime": "2026-11-01T00:30:00-07:00",
-                        "endTime": "2026-11-01T01:30:00-08:00",
+                        "startTime": "2026-03-08T06:00:00Z",
+                        "endTime": "2026-03-08T13:00:00Z",
                         "startUtcOffset": "-25200s",
-                        "endUtcOffset": "-28800s",
-                        "type": "LIGHT",
-                    }
+                        "endUtcOffset": "-25200s",
+                        "type": "ASLEEP",
+                    },
+                    {
+                        "startTime": "2026-03-08T13:00:00Z",
+                        "endTime": "2026-03-08T14:00:00Z",
+                        "startUtcOffset": "-25200s",
+                        "endUtcOffset": "-25200s",
+                        "type": "RESTLESS",
+                    },
                 ],
             },
-            "updateTime": "2026-11-01T09:30:00Z",
+        },
+        source_origin="google-health-private-source",
+    )
+    pending_sleep = map_google_sleep(
+        {
+            "sleep": {
+                "interval": {
+                    "startTime": "2026-03-09T06:00:00Z",
+                    "endTime": "2026-03-09T14:00:00Z",
+                    "startUtcOffset": "-25200s",
+                    "endUtcOffset": "-25200s",
+                },
+                "type": "STAGES",
+                "metadata": {"processed": False, "stagesStatus": "STAGES_STATE_UNSPECIFIED"},
+                "createTime": "2026-03-09T14:01:00Z",
+                "stages": [],
+            }
         },
         source_origin="google-health-private-source",
     )
 
     assert steps.source_key.startswith("derived:steps:")
     assert steps.count == 123
-    assert heart_rate.sample_time_utc.isoformat() == "2026-11-01T08:30:00+00:00"
-    assert sleep.end_offset_seconds == -28_800
-    assert sleep.stages[0].stage_type == "light"
-    assert sleep.summary == {"asleep_minutes": 90}
-    assert "private-resource-id" not in steps.source_key
+    assert steps.local_date == date(2026, 3, 8)
+    assert heart_rate.sample_time_utc.isoformat() == "2026-03-08T02:30:00+00:00"
+    assert heart_rate.local_date == date(2026, 3, 7)
+    assert sleep.end_offset_seconds == -25_200
+    assert sleep.end_local_date == date(2026, 3, 8)
+    assert sleep.sleep_type == "classic"
+    assert sleep.stages_status == "available"
+    assert [stage.stage_type for stage in sleep.stages] == ["asleep", "restless"]
+    assert sleep.summary == {"asleep_minutes": 420}
+    assert sleep.source_revision == int(
+        datetime(2026, 3, 8, 15, 30, tzinfo=UTC).timestamp() * 1_000_000
+    )
+    assert pending_sleep.stages_status == "pending"
+    assert pending_sleep.stages == ()
+    assert "private-resource-id" not in sleep.source_key
 
 
 def test_google_mapper_accepts_utc_zero_offsets_and_rejects_int64_overflow() -> None:

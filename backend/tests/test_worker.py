@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.jobs import ClaimLostError, claim_next_job, complete_claim, create_import_job, fail_claim
 from app.models import (
@@ -66,6 +66,45 @@ def test_expired_lease_is_reclaimed_and_stale_claimant_cannot_complete(app) -> N
         job = session.scalar(select(type(first.job)).where(type(first.job).id == job_id))
         assert job is not None
         assert job.status == JobStatus.SUCCEEDED
+
+
+def test_expired_final_lease_is_finalized_without_reselecting_the_same_job(app) -> None:
+    """An expired final attempt must leave the claim query after one finalization."""
+
+    with app.state.session_factory() as session:
+        study = create_study(session, "FINAL-LEASE")
+        patient = create_user(session, "final-lease@example.test")
+        participant, _ = create_participant(session, patient, study, code="P-FINAL-LEASE")
+        raw = _raw_contribution(session, participant.id, digest="d" * 64)
+        create_import_job(
+            session,
+            participant.id,
+            raw,
+            requested_by_user_id=patient.id,
+            max_attempts=1,
+        )
+        now = datetime.now(UTC)
+        claim = claim_next_job(session, now=now, lease_seconds=1)
+        assert claim is not None
+        session.commit()
+
+    selections = 0
+
+    def stop_after_repeated_selection(*args) -> None:
+        nonlocal selections
+        statement = args[2]
+        if statement.startswith("SELECT ingestion_jobs."):
+            selections += 1
+            if selections > 5:
+                raise AssertionError("expired final lease was selected repeatedly")
+
+    event.listen(app.state.engine, "before_cursor_execute", stop_after_repeated_selection)
+    try:
+        with app.state.session_factory() as session:
+            assert claim_next_job(session, now=now + timedelta(seconds=2)) is None
+            session.commit()
+    finally:
+        event.remove(app.state.engine, "before_cursor_execute", stop_after_repeated_selection)
 
 
 def test_transient_failure_retries_with_a_bounded_backoff_then_becomes_final(app) -> None:

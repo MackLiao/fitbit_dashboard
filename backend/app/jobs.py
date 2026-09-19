@@ -116,6 +116,10 @@ def claim_next_job(
             job.claim_token = None
             job.lease_expires_at = None
             job.completed_at = claimed_at
+            # Session factories deliberately disable autoflush.  Persist this
+            # terminal transition before the loop's populate_existing query so
+            # an expired final attempt cannot be selected indefinitely.
+            db.flush()
             continue
         if job.status == JobStatus.RUNNING:
             _close_attempt(db, job, job.claim_token, "lease_expired", "lease_expired", claimed_at)
