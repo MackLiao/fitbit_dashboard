@@ -1,0 +1,77 @@
+import { useState } from 'react'
+
+import { ApiError } from '../../api/client'
+import { useApi } from '../../api/context'
+import type { PatientParticipation } from '../../api/types'
+import { EmptyState, ErrorState, LoadingState, StatusPill } from '../../components/State'
+import { useAsyncResource } from '../../lib/async'
+
+export function PatientParticipationPage() {
+  const api = useApi()
+  const [refresh, setRefresh] = useState(0)
+  const [pending, setPending] = useState<string | null>(null)
+  const [confirmWithdrawal, setConfirmWithdrawal] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const participation = useAsyncResource(`patient-participation:${refresh}`, (signal) => api.patient.participation({ signal }))
+
+  const perform = async (action: 'consent' | 'sharing' | 'withdraw', item: PatientParticipation, enabled?: boolean) => {
+    setPending(`${action}:${item.enrollment_id}`)
+    setError(null)
+    setMessage(null)
+    try {
+      if (action === 'consent') await api.patient.grantConsent(item.enrollment_id)
+      if (action === 'sharing' && enabled !== undefined) await api.patient.setSharing(item.enrollment_id, enabled)
+      if (action === 'withdraw') await api.patient.withdraw(item.enrollment_id)
+      setMessage(action === 'consent' ? 'Demonstration consent was recorded.' : action === 'sharing' ? `Research sharing was ${enabled ? 'enabled' : 'paused'} for this study.` : 'Participation was withdrawn for this study.')
+      setConfirmWithdrawal(null)
+      setRefresh((value) => value + 1)
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : 'The participation change could not be completed.')
+    } finally {
+      setPending(null)
+    }
+  }
+
+  return (
+    <section className="page" aria-labelledby="participation-title">
+      <header className="page-header"><p className="eyebrow">Participant workspace</p><h1 id="participation-title">Participation</h1><p>Each study has its own consent and research-sharing state. Your stored personal data remains accessible to you after withdrawal.</p></header>
+      {message ? <p className="action-message" role="status">{message}</p> : null}
+      {error ? <p className="form-error action-error" role="alert">{error}</p> : null}
+      {participation.status === 'loading' ? <LoadingState label="Loading study participation" /> : null}
+      {participation.status === 'error' ? <ErrorState message={participation.error.message} /> : null}
+      {participation.status === 'ready' && !participation.data.length ? <EmptyState title="No study participation">This patient account is not enrolled in a study.</EmptyState> : null}
+      {participation.status === 'ready' ? <div className="participation-list">{participation.data.map((item) => <ParticipationCard key={item.enrollment_id} item={item} pending={pending} confirming={confirmWithdrawal === item.enrollment_id} onConfirm={() => setConfirmWithdrawal(item.enrollment_id)} onCancel={() => setConfirmWithdrawal(null)} onAction={perform} />)}</div> : null}
+    </section>
+  )
+}
+
+function ParticipationCard({
+  item,
+  pending,
+  confirming,
+  onConfirm,
+  onCancel,
+  onAction,
+}: {
+  item: PatientParticipation
+  pending: string | null
+  confirming: boolean
+  onConfirm: () => void
+  onCancel: () => void
+  onAction: (action: 'consent' | 'sharing' | 'withdraw', item: PatientParticipation, enabled?: boolean) => Promise<void>
+}) {
+  const isPending = (action: string) => pending === `${action}:${item.enrollment_id}`
+  const withdrawn = item.status === 'withdrawn'
+  return (
+    <article className="panel participation-card">
+      <header><div><span className="panel-label">{item.study_code}</span><h2>{item.study_name}</h2></div><StatusPill status={item.status} /></header>
+      <dl className="participation-facts"><div><dt>Demonstration consent</dt><dd>{item.consent_status ?? 'not recorded'}</dd></div><div><dt>Research sharing</dt><dd>{item.sharing_enabled ? 'enabled' : 'paused'}</dd></div></dl>
+      {withdrawn ? <p className="withdrawn-note">This participation is withdrawn and cannot be reconsented. Researchers in this study no longer receive access. Existing records remain subject to retention behavior, and you retain access to your own stored data.</p> : <>
+        {!item.consent_status && item.demo_consent_available ? <div className="consent-action"><p>{item.consent_notice}</p><button type="button" className="button" disabled={isPending('consent')} onClick={() => void onAction('consent', item)}>{isPending('consent') ? 'Recording consent…' : 'Grant demonstration consent'}</button></div> : null}
+        {item.status === 'active' && item.consent_status === 'granted' ? <button type="button" className="button button-secondary" disabled={isPending('sharing')} onClick={() => void onAction('sharing', item, !item.sharing_enabled)}>{isPending('sharing') ? 'Updating sharing…' : item.sharing_enabled ? 'Pause research sharing' : 'Enable research sharing'}</button> : null}
+        {!confirming ? <button type="button" className="text-button danger-button" disabled={pending !== null} onClick={onConfirm}>Withdraw from this study</button> : <div className="withdraw-confirm" role="alert"><strong>Withdraw from {item.study_name}?</strong><p>Researchers for this selected study will lose access immediately. Future collection stops if no other eligible, consented, actively sharing study remains. Disconnecting a source stops that source regardless. Existing records remain under the documented retention behavior, and you keep access to your own stored data.</p><button type="button" className="button danger-fill" disabled={isPending('withdraw')} onClick={() => void onAction('withdraw', item)}>{isPending('withdraw') ? 'Withdrawing…' : 'Confirm withdrawal'}</button><button type="button" className="text-button" disabled={isPending('withdraw')} onClick={onCancel}>Cancel</button></div>}
+      </>}
+    </article>
+  )
+}

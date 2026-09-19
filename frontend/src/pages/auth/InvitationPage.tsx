@@ -1,0 +1,69 @@
+import { useState } from 'react'
+import type { FormEvent } from 'react'
+
+import { ApiError } from '../../api/client'
+import type { InvitationAcceptance } from '../../api/types'
+
+export function InvitationPage({
+  token,
+  signedIn,
+  onAccept,
+  onSignIn,
+  onSignOut,
+}: {
+  token: string | null
+  signedIn: boolean
+  onAccept: (password?: string) => Promise<InvitationAcceptance>
+  onSignIn: () => void
+  onSignOut?: () => void
+}) {
+  const [password, setPassword] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<InvitationAcceptance | null>(null)
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!token) {
+      setError('This invitation link is incomplete or has already been removed from this page.')
+      return
+    }
+    setPending(true)
+    setError(null)
+    try {
+      setResult(await onAccept(password || undefined))
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : 'The invitation could not be accepted.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <main className="auth-page">
+      <section className="auth-card" aria-labelledby="invite-title">
+        <p className="eyebrow">Invitation-only access</p>
+        <h1 id="invite-title">Accept your invitation</h1>
+        {result ? (
+          <div className="invite-result" role="status">
+            <strong>{result.account_created ? 'Your account is ready.' : 'Your invitation is accepted.'}</strong>
+            <p>{result.requires_login ? `Sign in with ${result.email} to continue.` : `Signed in as ${result.email}.`}</p>
+            {result.participant_code ? <p>Your study code is <code>{result.participant_code}</code>.</p> : null}
+            {result.requires_login ? <button type="button" className="button" onClick={onSignIn}>Go to sign in</button> : null}
+          </div>
+        ) : (
+          <>
+            <p>{signedIn ? 'Accept this invitation with the account currently signed in. If it is not the invited account, sign out before continuing.' : 'For an existing invited account, enter its current password to accept this link, then sign in. For a new account, choose a password of at least 12 characters.'}</p>
+            <form onSubmit={submit} noValidate>
+              <label htmlFor="invite-password">Password <span className="optional-label">{signedIn ? '(not needed while signed in)' : '(current password or new password)'}</span></label>
+              <input id="invite-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+              {error ? <p className="form-error" role="alert">{error}</p> : null}
+              <button className="button" type="submit" disabled={pending}>{pending ? 'Accepting…' : 'Accept invitation'}</button>
+              {signedIn && onSignOut ? <button className="text-button" type="button" onClick={onSignOut}>Sign out to use another account</button> : null}
+            </form>
+          </>
+        )}
+      </section>
+    </main>
+  )
+}

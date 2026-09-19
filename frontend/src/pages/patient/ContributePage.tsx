@@ -1,0 +1,123 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
+
+import { ApiError } from '../../api/client'
+import { useApi } from '../../api/context'
+import type { JobReceipt, SourceStatus } from '../../api/types'
+import { EmptyState, ErrorState, LoadingState, StatusPill } from '../../components/State'
+import { useAsyncResource } from '../../lib/async'
+import { downloadBlob } from '../../lib/download'
+import { useReceiptPolling } from '../../lib/polling'
+import { formatUtcInstant } from '../../lib/time'
+
+function Receipt({ receipt, duplicate = false }: { receipt: JobReceipt; duplicate?: boolean }) {
+  return <div className="receipt-card" role="status"><div><StatusPill status={receipt.status} /><code>{receipt.id}</code></div><p>{duplicate ? 'This identical archive already has a durable receipt; no duplicate contribution was created.' : 'The archive is queued through the durable ingestion worker.'} Attempts: {receipt.attempt_count} of {receipt.max_attempts}.</p>{receipt.failure_detail ? <p className="form-error">{receipt.failure_detail}</p> : null}{receipt.completed_at ? <p>Finished {formatUtcInstant(receipt.completed_at)}.</p> : null}</div>
+}
+
+export function PatientContributePage() {
+  const api = useApi()
+  const [refresh, setRefresh] = useState(0)
+  const [file, setFile] = useState<File | null>(null)
+  const [submitted, setSubmitted] = useState<(JobReceipt & { duplicate: boolean }) | null>(null)
+  const [uploadPending, setUploadPending] = useState(false)
+  const [downloadPending, setDownloadPending] = useState(false)
+  const [actionPending, setActionPending] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const settledReceiptId = useRef<string | null>(null)
+  const providers = useAsyncResource(`patient-provider:${refresh}`, (signal) => api.patient.providerStatus({ signal }))
+  const contributions = useAsyncResource(`patient-contributions:${refresh}`, (signal) => api.patient.contributions({ signal }))
+  const sources = useAsyncResource(`patient-sources:${refresh}`, (signal) => api.patient.sources({ signal }))
+  const currentReceipt = useReceiptPolling(submitted, useCallback((id, signal) => api.patient.contribution(id, { signal }), [api]))
+
+  useEffect(() => {
+    if (!currentReceipt || currentReceipt.status === 'queued' || currentReceipt.status === 'running') return
+    if (settledReceiptId.current === currentReceipt.id) return
+    settledReceiptId.current = currentReceipt.id
+    setRefresh((current) => current + 1)
+  }, [currentReceipt])
+
+  const chooseFile = (event: ChangeEvent<HTMLInputElement>) => {
+    setFile(event.target.files?.[0] ?? null)
+    setError(null)
+    setMessage(null)
+  }
+
+  const downloadSample = async () => {
+    setDownloadPending(true)
+    setError(null)
+    try {
+      downloadBlob(await api.patient.sampleArchive(), 'fieldwork-sample.zip')
+      setMessage('The supported synthetic sample archive was downloaded.')
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : 'The sample archive could not be downloaded.')
+    } finally {
+      setDownloadPending(false)
+    }
+  }
+
+  const upload = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!file) return
+    setUploadPending(true)
+    setError(null)
+    setMessage(null)
+    try {
+      const receipt = await api.patient.upload(file)
+      setSubmitted(receipt)
+      setMessage(receipt.duplicate ? 'An existing receipt was returned for this identical archive.' : 'Your archive was accepted and is now waiting for the worker.')
+      setRefresh((current) => current + 1)
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : 'The archive could not be submitted.')
+    } finally {
+      setUploadPending(false)
+    }
+  }
+
+  const mutateSource = async (action: 'connect' | 'sync' | 'disconnect', source?: SourceStatus) => {
+    setActionPending(`${action}:${source?.id ?? 'mock'}`)
+    setError(null)
+    setMessage(null)
+    try {
+      if (action === 'connect') {
+        const result = await api.patient.connectMock()
+        setSubmitted({ ...result.job, duplicate: false })
+        setMessage('Mock collection is connected and its first historical fixture sync is queued.')
+      }
+      if (action === 'sync' && source) {
+        const job = await api.patient.sync(source.id)
+        setSubmitted({ ...job, duplicate: false })
+        setMessage('A mock historical fixture sync is queued. It does not imply observations were recorded today.')
+      }
+      if (action === 'disconnect' && source) {
+        await api.patient.disconnect(source.id)
+        setMessage('The source is disconnected. Future collection from this source has stopped.')
+      }
+      setRefresh((current) => current + 1)
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : 'The source action could not be completed.')
+    } finally {
+      setActionPending(null)
+    }
+  }
+
+  const mockSource = sources.status === 'ready' ? sources.data.find((source) => source.provider === 'mock') ?? null : null
+  const connectionPending = actionPending?.startsWith('connect:') ?? false
+
+  return (
+    <section className="page" aria-labelledby="contribute-title">
+      <header className="page-header"><p className="eyebrow">Participant workspace</p><h1 id="contribute-title">Contribute</h1><p>Only the synthetic <code>fitbit-research-export/v1</code> demonstration ZIP is supported here. Google Takeout is unsupported and live Google OAuth is not implemented.</p></header>
+      {message ? <p className="action-message" role="status">{message}</p> : null}
+      {error ? <p className="form-error action-error" role="alert">{error}</p> : null}
+      <div className="contribute-grid">
+        <section className="panel action-panel" aria-labelledby="upload-title"><span className="panel-label">Synthetic archive</span><h2 id="upload-title">Upload an archive</h2><p>Use the supported local fixture. Archive fields never choose your participant identity.</p><button type="button" className="text-button download-button" disabled={downloadPending} onClick={() => void downloadSample()}>{downloadPending ? 'Preparing sample…' : 'Download the sample ZIP'}</button><form onSubmit={upload}><label htmlFor="archive-file">ZIP archive</label><input id="archive-file" type="file" accept=".zip,application/zip,application/x-zip-compressed" onChange={chooseFile} /><button className="button" type="submit" disabled={!file || uploadPending}>{uploadPending ? 'Submitting archive…' : 'Upload archive'}</button></form>{currentReceipt ? <Receipt receipt={currentReceipt} duplicate={submitted?.duplicate} /> : null}</section>
+        <section className="panel action-panel" aria-labelledby="source-title"><span className="panel-label">Automatic collection</span><h2 id="source-title">Mock source</h2>{providers.status === 'loading' ? <LoadingState label="Checking provider availability" /> : null}{providers.status === 'error' ? <ErrorState message={providers.error.message} /> : null}{providers.status === 'ready' ? <><p>{providers.data.synthetic_notice}</p>{mockSource?.status === 'active' ? <SourceControl source={mockSource} pending={actionPending} onAction={mutateSource} /> : mockSource ? <div className="source-control"><StatusPill status={mockSource.status} /><p>{mockSource.disconnected_at ? `Disconnected ${formatUtcInstant(mockSource.disconnected_at)}.` : 'This source is not currently collecting data.'}</p>{mockSource.last_error_code ? <p className="form-error">Latest source state: {mockSource.last_error_code}</p> : null}<button type="button" className="button" disabled={!providers.data.mock_available || actionPending !== null} onClick={() => void mutateSource('connect', mockSource)}>{connectionPending ? 'Reconnecting mock source…' : 'Reconnect mock source'}</button></div> : <button type="button" className="button" disabled={!providers.data.mock_available || actionPending !== null} onClick={() => void mutateSource('connect')}>{connectionPending ? 'Connecting mock source…' : 'Connect mock source'}</button>}<p className="source-note">The deterministic mock source replays historical fixtures. A sync requested now changes the real source/job state but does not mean measurements are dated today.</p></> : null}</section>
+      </div>
+      <section className="panel receipt-history" aria-labelledby="history-title"><span className="panel-label">Durable receipt history</span><h2 id="history-title">Archive and sync activity</h2>{contributions.status === 'loading' ? <LoadingState label="Loading contribution history" /> : null}{contributions.status === 'error' ? <ErrorState message={contributions.error.message} /> : null}{contributions.status === 'ready' && !contributions.data.length ? <EmptyState title="No contribution receipts">Submit a supported synthetic archive to create a durable receipt.</EmptyState> : null}{contributions.status === 'ready' && contributions.data.length ? <div className="receipt-list">{contributions.data.map((receipt) => <Receipt key={receipt.id} receipt={receipt} />)}</div> : null}</section>
+    </section>
+  )
+}
+
+function SourceControl({ source, pending, onAction }: { source: SourceStatus; pending: string | null; onAction: (action: 'sync' | 'disconnect', source: SourceStatus) => Promise<void> }) {
+  return <div className="source-control"><StatusPill status={source.status} /><p>Last sync: {source.last_synced_at ? formatUtcInstant(source.last_synced_at) : 'not completed yet'}.</p>{source.last_error_code ? <p className="form-error">Latest source error: {source.last_error_code}</p> : null}<div><button type="button" className="button button-secondary" disabled={pending !== null} onClick={() => void onAction('sync', source)}>{pending === `sync:${source.id}` ? 'Queueing sync…' : 'Sync historical fixture now'}</button><button type="button" className="text-button" disabled={pending !== null} onClick={() => void onAction('disconnect', source)}>{pending === `disconnect:${source.id}` ? 'Disconnecting…' : 'Disconnect source'}</button></div></div>
+}

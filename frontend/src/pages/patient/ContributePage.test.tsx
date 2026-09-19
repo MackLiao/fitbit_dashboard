@@ -1,0 +1,74 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+
+import { ApiProvider } from '../../api/context'
+import type { FieldworkApi } from '../../api/fieldwork'
+
+import { PatientContributePage } from './ContributePage'
+
+const queuedReceipt = {
+  id: 'job-1',
+  kind: 'import_archive' as const,
+  status: 'queued' as const,
+  attempt_count: 1,
+  max_attempts: 3,
+  created_at: '2026-03-08T12:00:00Z',
+  completed_at: null,
+  failure_code: null,
+  failure_detail: null,
+  result_counts: {},
+}
+
+describe('PatientContributePage', () => {
+  it('shows durable upload receipt progression from queued to succeeded', async () => {
+    const api = {
+      patient: {
+        providerStatus: vi.fn().mockResolvedValue({ demo_mode: true, mock_available: true, live_google_available: false, synthetic_notice: 'Synthetic only.' }),
+        contributions: vi.fn().mockResolvedValue([]),
+        sources: vi.fn().mockResolvedValue([]),
+        upload: vi.fn().mockResolvedValue({ ...queuedReceipt, duplicate: false }),
+        contribution: vi.fn().mockResolvedValue({ ...queuedReceipt, status: 'succeeded', completed_at: '2026-03-08T12:01:00Z' }),
+      },
+    } as unknown as FieldworkApi
+    const user = userEvent.setup()
+    render(<ApiProvider value={api}><PatientContributePage /></ApiProvider>)
+
+    await user.upload(screen.getByLabelText('ZIP archive'), new File(['fixture'], 'fieldwork.zip', { type: 'application/zip' }))
+    await user.click(screen.getByRole('button', { name: 'Upload archive' }))
+
+    await waitFor(() => expect(api.patient.upload).toHaveBeenCalledOnce())
+    await waitFor(() => expect(api.patient.contribution).toHaveBeenCalledWith('job-1', expect.anything()))
+    expect(await screen.findByText('succeeded')).toBeVisible()
+    expect(screen.getByText(/Finished Mar 8, 12:01 UTC/)).toBeVisible()
+    await waitFor(() => expect(api.patient.contributions).toHaveBeenCalledTimes(3))
+  })
+
+  it('shows a disconnected mock source and reconnects it through the API', async () => {
+    const disconnectedSource = {
+      id: 'source-1',
+      provider: 'mock' as const,
+      is_mock: true,
+      status: 'disconnected' as const,
+      next_sync_at: null,
+      last_synced_at: null,
+      last_error_code: 'source_disconnected',
+      disconnected_at: '2026-03-08T12:00:00Z',
+    }
+    const api = {
+      patient: {
+        providerStatus: vi.fn().mockResolvedValue({ demo_mode: true, mock_available: true, live_google_available: false, synthetic_notice: 'Synthetic only.' }),
+        contributions: vi.fn().mockResolvedValue([]),
+        sources: vi.fn().mockResolvedValue([disconnectedSource]),
+        connectMock: vi.fn().mockResolvedValue({ source: { ...disconnectedSource, status: 'active' }, job: queuedReceipt }),
+      },
+    } as unknown as FieldworkApi
+    const user = userEvent.setup()
+    render(<ApiProvider value={api}><PatientContributePage /></ApiProvider>)
+
+    expect(await screen.findByText('disconnected')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Reconnect mock source' }))
+
+    await waitFor(() => expect(api.patient.connectMock).toHaveBeenCalledOnce())
+  })
+})

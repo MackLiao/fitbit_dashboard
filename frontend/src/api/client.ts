@@ -1,0 +1,184 @@
+export type QueryValue = string | number | boolean | null | undefined
+export type Query = Record<string, QueryValue | readonly QueryValue[]>
+
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+
+export type ApiRequestOptions = {
+  signal?: AbortSignal
+  notifyUnauthorized?: boolean
+}
+
+type ClientOptions = {
+  fetchImpl?: FetchLike
+  onUnauthorized?: () => void
+}
+
+type ValidationIssue = { loc?: unknown; msg?: unknown }
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string | null
+
+  constructor(status: number, message: string, code: string | null = null) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+function toApiPath(path: string, query?: Query): string {
+  const url = new URL(path.startsWith('/api/') ? path : `/api${path}`, window.location.origin)
+  for (const [name, rawValue] of Object.entries(query ?? {})) {
+    const values = Array.isArray(rawValue) ? rawValue : [rawValue]
+    for (const value of values) {
+      if (value !== undefined && value !== null) url.searchParams.append(name, String(value))
+    }
+  }
+  return `${url.pathname}${url.search}`
+}
+
+function isCsrfExempt(path: string): boolean {
+  return path === '/auth/login' || path === '/invitations/accept'
+}
+
+function safeMessage(status: number, payload: unknown): string {
+  if (status === 401) return 'Your session has ended. Sign in again.'
+  if (status === 403) return 'You do not have permission for that action.'
+  if (status === 422) return 'Please correct the highlighted fields and try again.'
+  if (status === 409) return 'This action is no longer available. Refresh the page and try again.'
+  if (status >= 500) return 'The service could not complete that request. Try again shortly.'
+
+  if (typeof payload === 'object' && payload !== null) {
+    const detail = (payload as { detail?: unknown }).detail
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail) && detail.every((issue): issue is ValidationIssue => typeof issue === 'object')) {
+      return 'Please correct the highlighted fields and try again.'
+    }
+  }
+  return 'The request could not be completed. Try again.'
+}
+
+async function readPayload(response: Response): Promise<unknown> {
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json')) return null
+  try {
+    return await response.json()
+  } catch {
+    return null
+  }
+}
+
+export class ApiClient {
+  private readonly fetchImpl: FetchLike
+  private readonly onUnauthorized?: () => void
+  private token: string | null = null
+
+  constructor({ fetchImpl = window.fetch.bind(window), onUnauthorized }: ClientOptions = {}) {
+    this.fetchImpl = fetchImpl
+    this.onUnauthorized = onUnauthorized
+  }
+
+  get csrfToken(): string | null {
+    return this.token
+  }
+
+  setCsrfToken(token: string | null | undefined): void {
+    this.token = token || null
+  }
+
+  clearSession(): void {
+    this.token = null
+  }
+
+  async get<T>(path: string, query?: Query, options?: ApiRequestOptions): Promise<T> {
+    return this.request<T>(path, { method: 'GET', query, ...options })
+  }
+
+  async post<T>(path: string, body?: unknown, options?: ApiRequestOptions): Promise<T> {
+    return this.request<T>(path, { method: 'POST', body, ...options })
+  }
+
+  async patch<T>(path: string, body?: unknown, options?: ApiRequestOptions): Promise<T> {
+    return this.request<T>(path, { method: 'PATCH', body, ...options })
+  }
+
+  async upload<T>(path: string, body: FormData, options?: ApiRequestOptions): Promise<T> {
+    return this.request<T>(path, { method: 'POST', formData: body, ...options })
+  }
+
+  async uploadWithStatus<T>(
+    path: string,
+    body: FormData,
+    options?: ApiRequestOptions,
+  ): Promise<{ data: T; status: number }> {
+    const response = await this.fetchResponse(path, { method: 'POST', formData: body, ...options })
+    return { data: (await readPayload(response)) as T, status: response.status }
+  }
+
+  async download(path: string, query?: Query, options?: ApiRequestOptions): Promise<Blob> {
+    const response = await this.fetchResponse(path, { method: 'GET', query, ...options })
+    return response.blob()
+  }
+
+  private async request<T>(
+    path: string,
+    options: ApiRequestOptions & {
+      method: 'GET' | 'POST' | 'PATCH'
+      query?: Query
+      body?: unknown
+      formData?: FormData
+    },
+  ): Promise<T> {
+    const response = await this.fetchResponse(path, options)
+    if (response.status === 204) return undefined as T
+    return (await readPayload(response)) as T
+  }
+
+  private async fetchResponse(
+    path: string,
+    options: ApiRequestOptions & {
+      method: 'GET' | 'POST' | 'PATCH'
+      query?: Query
+      body?: unknown
+      formData?: FormData
+    },
+  ): Promise<Response> {
+    const unsafe = options.method !== 'GET'
+    if (unsafe && !isCsrfExempt(path) && !this.token) {
+      throw new ApiError(403, 'Your session needs to be renewed before making a change.')
+    }
+
+    const headers = new Headers({ Accept: 'application/json' })
+    if (unsafe && this.token) headers.set('X-CSRF-Token', this.token)
+    if (options.body !== undefined) headers.set('Content-Type', 'application/json')
+
+    let response: Response
+    try {
+      response = await this.fetchImpl(toApiPath(path, options.query), {
+        method: options.method,
+        credentials: 'include',
+        headers,
+        body: options.formData ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
+        signal: options.signal,
+      })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      throw new ApiError(0, 'The local service could not be reached. Check that it is running.')
+    }
+
+    if (response.ok) return response
+
+    const payload = await readPayload(response)
+    if (response.status === 401 && !isCsrfExempt(path) && options.notifyUnauthorized !== false) {
+      this.clearSession()
+      this.onUnauthorized?.()
+    }
+    const message = response.status === 401 && path === '/auth/login'
+      ? 'Email or password was not accepted.'
+      : response.status === 401 && path === '/invitations/accept'
+        ? 'Sign in or enter the existing account password to accept this invitation.'
+        : safeMessage(response.status, payload)
+    throw new ApiError(response.status, message)
+  }
+}
