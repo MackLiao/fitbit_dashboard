@@ -84,7 +84,7 @@ def grant_consent(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Demonstration consent is available only in explicit non-production demo mode.",
         )
-    enrollment = get_owned_enrollment(db, auth.user, enrollment_id)
+    enrollment = get_owned_enrollment(db, auth.user, enrollment_id, lock_for_update=True)
     if enrollment.status == EnrollmentStatus.WITHDRAWN:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -125,7 +125,7 @@ def update_sharing(
     db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
 ) -> PatientParticipationResponse:
-    enrollment = get_owned_enrollment(db, auth.user, enrollment_id)
+    enrollment = get_owned_enrollment(db, auth.user, enrollment_id, lock_for_update=True)
     latest = latest_consent(db, enrollment.id)
     if payload.enabled and (
         enrollment.status != EnrollmentStatus.ACTIVE
@@ -160,7 +160,7 @@ def withdraw_participation(
     db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
 ) -> PatientParticipationResponse:
-    enrollment = get_owned_enrollment(db, auth.user, enrollment_id)
+    enrollment = get_owned_enrollment(db, auth.user, enrollment_id, lock_for_update=True)
     if enrollment.status != EnrollmentStatus.WITHDRAWN:
         latest = latest_consent(db, enrollment.id)
         enrollment.status = EnrollmentStatus.WITHDRAWN

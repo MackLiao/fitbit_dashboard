@@ -52,13 +52,26 @@ def require_admin(db: OrmSession, user: User) -> None:
         raise AccessDenied("Administrator access is required.")
 
 
-def get_owned_enrollment(db: OrmSession, user: User, enrollment_id: uuid.UUID) -> Enrollment:
-    enrollment = db.scalar(
+def get_owned_enrollment(
+    db: OrmSession, user: User, enrollment_id: uuid.UUID, *, lock_for_update: bool = False
+) -> Enrollment:
+    """Load a patient-owned enrollment, optionally serializing its state changes.
+
+    Locking only the Enrollment target keeps PostgreSQL from attempting to lock the
+    nullable joinedload tables while the lock remains held through transaction commit.
+    """
+
+    statement = (
         select(Enrollment)
         .join(Enrollment.participant)
         .options(joinedload(Enrollment.participant), joinedload(Enrollment.study))
         .where(Enrollment.id == enrollment_id, Participant.user_id == user.id)
     )
+    if lock_for_update:
+        statement = statement.execution_options(populate_existing=True).with_for_update(
+            of=Enrollment
+        )
+    enrollment = db.scalar(statement)
     if enrollment is None:
         raise AccessDenied("The enrollment does not belong to the current participant.")
     return enrollment

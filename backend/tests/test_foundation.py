@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from threading import Event, Lock
 
+import httpx
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import event, select, text
 from sqlalchemy.engine import make_url
 
 from app.access import AccessDenied, authorize_participant_data_read
+from app.api import patient as patient_api
 from app.db import DatabaseSession, assert_safe_test_database_url
 from app.models import (
     AuditEvent,
@@ -37,6 +40,96 @@ from .conftest import (
     grant_researcher,
     login,
 )
+
+
+def _authenticated_worker_headers(client, app, email: str) -> dict[str, str]:
+    headers = login(client, email)
+    cookie_name = app.state.settings.session_cookie_name
+    session_cookie = client.cookies.get(cookie_name)
+    assert session_cookie is not None
+    return {**headers, "Cookie": f"{cookie_name}={session_cookie}"}
+
+
+async def _run_patient_mutation_race(
+    app,
+    *,
+    headers: dict[str, str],
+    first_path: str,
+    first_payload: dict[str, object],
+    second_path: str,
+    second_payload: dict[str, object],
+    first_read: Event,
+    release_first: Event,
+    second_attempted: Event,
+    second_acquired: Event,
+) -> tuple[httpx.Response, httpx.Response]:
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        first_request = asyncio.create_task(
+            client.post(first_path, headers=headers, json=first_payload)
+        )
+        second_request: asyncio.Task[httpx.Response] | None = None
+        try:
+            assert await asyncio.to_thread(first_read.wait, 5)
+            second_request = asyncio.create_task(
+                client.post(second_path, headers=headers, json=second_payload)
+            )
+            assert await asyncio.to_thread(second_attempted.wait, 5)
+            assert not await asyncio.to_thread(second_acquired.wait, 0.25)
+        finally:
+            release_first.set()
+            tasks = [first_request]
+            if second_request is not None:
+                tasks.append(second_request)
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        assert second_request is not None
+        return first_request.result(), second_request.result()
+
+
+def _pause_first_patient_mutation_after_latest_consent(
+    monkeypatch, enrollment_id
+) -> tuple[Event, Event, Event, Event]:
+    """Pause one mutation after its consent read and observe a second row-lock attempt."""
+
+    original_latest_consent = patient_api.latest_consent
+    original_get_owned_enrollment = patient_api.get_owned_enrollment
+    first_read = Event()
+    release_first = Event()
+    second_attempted = Event()
+    second_acquired_enrollment = Event()
+    state_lock = Lock()
+    first_call_seen = False
+
+    def paused_latest_consent(db, requested_enrollment_id):
+        nonlocal first_call_seen
+        consent = original_latest_consent(db, requested_enrollment_id)
+        pause = False
+        if requested_enrollment_id == enrollment_id:
+            with state_lock:
+                if not first_call_seen:
+                    first_call_seen = True
+                    pause = True
+            if pause:
+                first_read.set()
+                if not release_first.wait(timeout=5):
+                    raise RuntimeError("timed out waiting to resume first patient mutation")
+        return consent
+
+    def tracked_get_owned_enrollment(db, user, requested_enrollment_id, *args, **kwargs):
+        is_second_request = requested_enrollment_id == enrollment_id and first_read.is_set()
+        if is_second_request:
+            second_attempted.set()
+        enrollment = original_get_owned_enrollment(
+            db, user, requested_enrollment_id, *args, **kwargs
+        )
+        if is_second_request:
+            second_acquired_enrollment.set()
+        return enrollment
+
+    monkeypatch.setattr(patient_api, "latest_consent", paused_latest_consent)
+    monkeypatch.setattr(patient_api, "get_owned_enrollment", tracked_get_owned_enrollment)
+    return first_read, release_first, second_attempted, second_acquired_enrollment
 
 
 def test_test_database_guard_rejects_an_ordinary_database_url() -> None:
@@ -788,6 +881,226 @@ def test_consent_grant_is_demo_only_and_uses_a_fixed_nonproduction_version(
         )
         assert record is not None
         assert record.document_version == "demo-nonproduction-v1"
+
+
+def test_concurrent_withdrawal_serializes_a_consent_grant(
+    demo_app, demo_client, monkeypatch
+) -> None:
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "WITHDRAW-RACE")
+        patient = create_user(session, "withdraw-race@example.test")
+        _, enrollment = create_participant(
+            session,
+            patient,
+            study,
+            code="P-WITHDRAW-RACE",
+            status=EnrollmentStatus.PENDING_CONSENT,
+            sharing=False,
+            consented=False,
+        )
+        enrollment_id = enrollment.id
+        session.commit()
+
+    headers = _authenticated_worker_headers(demo_client, demo_app, patient.email)
+    first_read, release_first, second_attempted, second_acquired = (
+        _pause_first_patient_mutation_after_latest_consent(monkeypatch, enrollment_id)
+    )
+    withdrawal_response, consent_response = asyncio.run(
+        _run_patient_mutation_race(
+            demo_app,
+            headers=headers,
+            first_path=f"/api/patient/enrollments/{enrollment_id}/withdraw",
+            first_payload={},
+            second_path=f"/api/patient/enrollments/{enrollment_id}/consent",
+            second_payload={"document_version": "demo-nonproduction-v1"},
+            first_read=first_read,
+            release_first=release_first,
+            second_attempted=second_attempted,
+            second_acquired=second_acquired,
+        )
+    )
+    assert withdrawal_response.status_code == 200
+    assert consent_response.status_code == 409
+    with demo_app.state.session_factory() as session:
+        enrollment = session.get(Enrollment, enrollment_id)
+        assert enrollment is not None
+        assert enrollment.status == EnrollmentStatus.WITHDRAWN
+        assert enrollment.sharing_enabled is False
+        records = list(
+            session.scalars(
+                select(ConsentRecord)
+                .where(ConsentRecord.enrollment_id == enrollment_id)
+                .order_by(ConsentRecord.revision)
+            )
+        )
+        assert [(record.revision, record.status) for record in records] == [
+            (1, ConsentStatus.WITHDRAWN)
+        ]
+
+
+def test_concurrent_sharing_enable_serializes_a_withdrawal(
+    demo_app, demo_client, monkeypatch
+) -> None:
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "SHARING-RACE")
+        patient = create_user(session, "sharing-race@example.test")
+        _, enrollment = create_participant(
+            session,
+            patient,
+            study,
+            code="P-SHARING-RACE",
+            sharing=False,
+        )
+        enrollment_id = enrollment.id
+        session.commit()
+
+    headers = _authenticated_worker_headers(demo_client, demo_app, patient.email)
+    first_read, release_first, second_attempted, second_acquired = (
+        _pause_first_patient_mutation_after_latest_consent(monkeypatch, enrollment_id)
+    )
+    sharing_response, withdrawal_response = asyncio.run(
+        _run_patient_mutation_race(
+            demo_app,
+            headers=headers,
+            first_path=f"/api/patient/enrollments/{enrollment_id}/sharing",
+            first_payload={"enabled": True},
+            second_path=f"/api/patient/enrollments/{enrollment_id}/withdraw",
+            second_payload={},
+            first_read=first_read,
+            release_first=release_first,
+            second_attempted=second_attempted,
+            second_acquired=second_acquired,
+        )
+    )
+    assert sharing_response.status_code == 200
+    assert withdrawal_response.status_code == 200
+    assert withdrawal_response.json()["status"] == "withdrawn"
+    assert withdrawal_response.json()["sharing_enabled"] is False
+    with demo_app.state.session_factory() as session:
+        enrollment = session.get(Enrollment, enrollment_id)
+        assert enrollment is not None
+        assert enrollment.status == EnrollmentStatus.WITHDRAWN
+        assert enrollment.sharing_enabled is False
+        records = list(
+            session.scalars(
+                select(ConsentRecord)
+                .where(ConsentRecord.enrollment_id == enrollment_id)
+                .order_by(ConsentRecord.revision)
+            )
+        )
+        assert [(record.revision, record.status) for record in records] == [
+            (1, ConsentStatus.GRANTED),
+            (2, ConsentStatus.WITHDRAWN),
+        ]
+
+
+def test_concurrent_consent_grants_allocate_distinct_revisions(
+    demo_app, demo_client, monkeypatch
+) -> None:
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "CONSENT-RACE")
+        patient = create_user(session, "consent-race@example.test")
+        _, enrollment = create_participant(
+            session,
+            patient,
+            study,
+            code="P-CONSENT-RACE",
+            status=EnrollmentStatus.PENDING_CONSENT,
+            sharing=False,
+            consented=False,
+        )
+        enrollment_id = enrollment.id
+        session.commit()
+
+    headers = _authenticated_worker_headers(demo_client, demo_app, patient.email)
+    first_read, release_first, second_attempted, second_acquired = (
+        _pause_first_patient_mutation_after_latest_consent(monkeypatch, enrollment_id)
+    )
+    first_response, second_response = asyncio.run(
+        _run_patient_mutation_race(
+            demo_app,
+            headers=headers,
+            first_path=f"/api/patient/enrollments/{enrollment_id}/consent",
+            first_payload={"document_version": "demo-nonproduction-v1"},
+            second_path=f"/api/patient/enrollments/{enrollment_id}/consent",
+            second_payload={"document_version": "demo-nonproduction-v1"},
+            first_read=first_read,
+            release_first=release_first,
+            second_attempted=second_attempted,
+            second_acquired=second_acquired,
+        )
+    )
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+    with demo_app.state.session_factory() as session:
+        records = list(
+            session.scalars(
+                select(ConsentRecord)
+                .where(ConsentRecord.enrollment_id == enrollment_id)
+                .order_by(ConsentRecord.revision)
+            )
+        )
+        assert [(record.revision, record.status) for record in records] == [
+            (1, ConsentStatus.GRANTED),
+            (2, ConsentStatus.GRANTED),
+        ]
+
+
+def test_concurrent_withdrawals_are_idempotent(demo_app, demo_client, monkeypatch) -> None:
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "IDEMPOTENT-WITHDRAW")
+        patient = create_user(session, "idempotent-withdraw@example.test")
+        _, enrollment = create_participant(
+            session,
+            patient,
+            study,
+            code="P-IDEMPOTENT-WITHDRAW",
+        )
+        enrollment_id = enrollment.id
+        session.commit()
+
+    headers = _authenticated_worker_headers(demo_client, demo_app, patient.email)
+    first_read, release_first, second_attempted, second_acquired = (
+        _pause_first_patient_mutation_after_latest_consent(monkeypatch, enrollment_id)
+    )
+    first_response, second_response = asyncio.run(
+        _run_patient_mutation_race(
+            demo_app,
+            headers=headers,
+            first_path=f"/api/patient/enrollments/{enrollment_id}/withdraw",
+            first_payload={},
+            second_path=f"/api/patient/enrollments/{enrollment_id}/withdraw",
+            second_payload={},
+            first_read=first_read,
+            release_first=release_first,
+            second_attempted=second_attempted,
+            second_acquired=second_acquired,
+        )
+    )
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+    with demo_app.state.session_factory() as session:
+        enrollment = session.get(Enrollment, enrollment_id)
+        assert enrollment is not None
+        assert enrollment.status == EnrollmentStatus.WITHDRAWN
+        assert enrollment.sharing_enabled is False
+        records = list(
+            session.scalars(
+                select(ConsentRecord)
+                .where(ConsentRecord.enrollment_id == enrollment_id)
+                .order_by(ConsentRecord.revision)
+            )
+        )
+        assert [(record.revision, record.status) for record in records] == [
+            (1, ConsentStatus.GRANTED),
+            (2, ConsentStatus.WITHDRAWN),
+        ]
+        withdrawals = list(
+            session.scalars(
+                select(AuditEvent).where(AuditEvent.event_type == "participation.withdrawn")
+            )
+        )
+        assert len(withdrawals) == 1
 
 
 def test_admin_membership_management_cannot_be_used_by_researchers_to_expand_scope(
