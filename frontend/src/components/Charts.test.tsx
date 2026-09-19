@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { DailyLineChart, DailyValuesTable, IntradayLineChart, SleepTimeline } from './Charts'
 
@@ -42,6 +42,21 @@ describe('DailyLineChart', () => {
     expect(points).toHaveLength(3)
     const x = points.map((point) => Number(point.getAttribute('cx')))
     expect(x[1]! - x[0]!).toBeLessThan(x[2]! - x[1]!)
+  })
+
+  it('uses a readable compact viewBox for intraday labels on a phone viewport', () => {
+    const media = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+    vi.stubGlobal('matchMedia', vi.fn(() => media))
+    try {
+      const { container } = render(<IntradayLineChart title="Observed samples" unit="beats per minute" originalObservationCount={2} aggregation="Raw samples" points={[
+        { instant: '2026-03-08T00:00:00Z', value: 60 },
+        { instant: '2026-03-08T01:00:00Z', value: 61 },
+      ]} />)
+
+      expect(container.querySelector('.detail-chart-narrow .line-chart')).toHaveAttribute('viewBox', '0 0 360 212')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('uses sleep-stage elapsed durations and exposes stage instants and offsets to keyboard users', async () => {

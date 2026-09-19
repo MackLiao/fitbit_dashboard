@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import type { DailyTrendRow, MetricName, SleepSession, SleepStage } from '../api/types'
 import { calendarDateLabel, calendarDates, dailySeries, decimalValue } from '../lib/data'
@@ -9,6 +9,8 @@ type TimedPoint = Point & { instant: string; instantMs: number }
 
 const dailyWidth = 360
 const detailWidth = 720
+const narrowDetailWidth = 360
+const detailHeight = 212
 const utcTimeFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: 'UTC', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: false,
 })
@@ -149,6 +151,22 @@ function utcTimeLabel(instantMs: number): string {
   return `${utcTimeFormatter.format(new Date(instantMs))} UTC`
 }
 
+function useNarrowViewport(): boolean {
+  const query = '(max-width: 720px)'
+  const [narrow, setNarrow] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches)
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const media = window.matchMedia(query)
+    const update = () => setNarrow(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  return narrow
+}
+
 function titleCase(value: string): string {
   return value ? value[0]!.toUpperCase() + value.slice(1) : value
 }
@@ -248,20 +266,22 @@ export function IntradayLineChart({
   originalObservationCount: number
   aggregation: string
 }) {
+  const narrow = useNarrowViewport()
+  const width = narrow ? narrowDetailWidth : detailWidth
   const parsed = parseTimedPoints(points)
-  const chart = timedChartPoints(parsed, detailWidth, 212)
+  const chart = timedChartPoints(parsed, width, detailHeight)
   const segments = chart ? timedLineSegments(chart.points) : []
   return (
-    <figure className="chart-figure detail-chart">
+    <figure className={`chart-figure detail-chart ${narrow ? 'detail-chart-narrow' : ''}`}>
       <figcaption><strong>{title}</strong><span>{unit}</span></figcaption>
-      {chart ? <svg className="line-chart" viewBox={`0 0 ${detailWidth} 212`} role="img" aria-label={`${title}: ${chart.points.length} returned points from ${originalObservationCount} original observations. UTC time is proportional; lines break across gaps longer than 30 minutes. ${aggregation}.`}>
+      {chart ? <svg className="line-chart" viewBox={`0 0 ${width} ${detailHeight}`} role="img" aria-label={`${title}: ${chart.points.length} returned points from ${originalObservationCount} original observations. UTC time is proportional; lines break across gaps longer than 30 minutes. ${aggregation}.`}>
         <title>{title}</title>
-        <line x1={chart.left} x2={detailWidth - chart.right} y1={174} y2={174} className="chart-axis" />
-        <line x1={chart.left} x2={chart.left} y1={chart.top} y2={174} className="chart-axis" />
+        <line x1={chart.left} x2={width - chart.right} y1={detailHeight - chart.bottom} y2={detailHeight - chart.bottom} className="chart-axis" />
+        <line x1={chart.left} x2={chart.left} y1={chart.top} y2={detailHeight - chart.bottom} className="chart-axis" />
         <text x={chart.left - 5} y={chart.top + 3} textAnchor="end" className="chart-tick">{formatMeasure(chart.maximum)}</text>
-        <text x={chart.left - 5} y={177} textAnchor="end" className="chart-tick">{formatMeasure(chart.minimum)}</text>
-        <text x={chart.left} y={202} className="chart-date-label">{utcTimeLabel(chart.startMs)}</text>
-        <text x={detailWidth - chart.right} y={202} textAnchor="end" className="chart-date-label">{utcTimeLabel(chart.endMs)}</text>
+        <text x={chart.left - 5} y={detailHeight - chart.bottom + 3} textAnchor="end" className="chart-tick">{formatMeasure(chart.minimum)}</text>
+        <text x={chart.left} y={detailHeight - 10} className="chart-date-label">{utcTimeLabel(chart.startMs)}</text>
+        <text x={width - chart.right} y={detailHeight - 10} textAnchor="end" className="chart-date-label">{utcTimeLabel(chart.endMs)}</text>
         {segments.map((segment) => <path key={segment} d={segment} className="chart-line chart-detail" fill="none" />)}
         {chart.points.map((point) => <circle key={`${point.instant}-${point.value}`} cx={point.x} cy={point.y} r="3" className="chart-detail-point"><title>{`${utcTimeLabel(point.instantMs)}: ${formatMeasure(point.value, unit)}`}</title></circle>)}
       </svg> : <div className="chart-empty">No stored raw-detail rows were returned for this date.</div>}

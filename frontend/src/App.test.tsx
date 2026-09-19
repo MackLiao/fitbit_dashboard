@@ -277,4 +277,53 @@ describe('App session routing', () => {
       else delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL
     }
   })
+
+  it('keeps a visible invitation continuation for a new account after wrong-account sign-out', async () => {
+    window.history.replaceState({}, '', '/accept-invitation?token=new-account-invitation')
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) return Promise.resolve(json({
+        id: 'admin-1', email: 'admin@example.test', participant_id: null, csrf_token: 'admin-csrf', roles: [{ role: 'admin', study_id: null, study_code: null }],
+      }))
+      if (target.endsWith('/api/auth/logout')) return Promise.resolve(new Response(null, { status: 204 }))
+      return Promise.resolve(json([]))
+    }))
+
+    render(<App />)
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Sign out to use another account' }))
+
+    expect(await screen.findByRole('button', { name: 'Continue invitation' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled()
+  })
+
+  it('keeps invitation account creation gated if history returns to the scrubbed route during logout', async () => {
+    window.history.replaceState({}, '', '/accept-invitation?token=pending-invitation')
+    let resolveLogout: ((response: Response) => void) | undefined
+    const pendingLogout = new Promise<Response>((resolve) => { resolveLogout = resolve })
+    const acceptInvitation = vi.fn()
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) return Promise.resolve(json({
+        id: 'admin-1', email: 'admin@example.test', participant_id: null, csrf_token: 'admin-csrf', roles: [{ role: 'admin', study_id: null, study_code: null }],
+      }))
+      if (target.endsWith('/api/auth/logout')) return pendingLogout
+      if (target.endsWith('/api/invitations/accept')) return acceptInvitation()
+      return Promise.resolve(json([]))
+    }))
+
+    render(<App />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Sign out to use another account' }))
+    await act(async () => {
+      window.history.replaceState({}, '', '/accept-invitation')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Confirming sign-out')
+    expect(screen.queryByRole('button', { name: 'Accept invitation' })).not.toBeInTheDocument()
+    expect(acceptInvitation).not.toHaveBeenCalled()
+    await act(async () => { resolveLogout?.(new Response(null, { status: 204 })) })
+  })
 })

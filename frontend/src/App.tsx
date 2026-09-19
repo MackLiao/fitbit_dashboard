@@ -306,6 +306,7 @@ export function App() {
   }
 
   const acceptInvitation = async (password?: string) => {
+    if (logoutState) throw new ApiError(409, 'Confirm sign-out with the server before accepting an invitation.')
     if (!invitationToken) throw new ApiError(400, 'This invitation link is incomplete or has already been removed from this page.')
     const result = await api.acceptInvitation(invitationToken, password)
     retainedInvitationToken = null
@@ -323,14 +324,17 @@ export function App() {
   const routePath = path.split('?')[0] ?? path
   const inviteRoute = routePath === '/accept-invitation'
   if (!session) {
-    if (inviteRoute) return <ApiProvider value={api}><InvitationPage token={invitationToken} signedIn={false} onAccept={acceptInvitation} onSignIn={() => { setInvitationContinuation(false); navigate('/') }} /></ApiProvider>
     const signOutNotice = logoutState ? {
       retryable: logoutState.phase === 'failed' && Boolean(logoutState.token),
       message: logoutState.phase === 'pending'
         ? 'Confirming sign-out with the server before another account can sign in.'
         : `Sign-out could not be confirmed. ${logoutState.error ?? 'Retry sign-out before signing in.'}`,
     } : null
-    return <ApiProvider value={api}><LoginPage onLogin={signIn} signOutNotice={signOutNotice} onRetrySignOut={retrySignOut} /></ApiProvider>
+    // The sign-out gate covers history navigation too. A scrubbed invitation
+    // must not be able to establish a new account until revocation finishes.
+    if (signOutNotice) return <ApiProvider value={api}><LoginPage onLogin={signIn} signOutNotice={signOutNotice} onRetrySignOut={retrySignOut} /></ApiProvider>
+    if (inviteRoute) return <ApiProvider value={api}><InvitationPage token={invitationToken} signedIn={false} onAccept={acceptInvitation} onSignIn={() => { setInvitationContinuation(false); navigate('/') }} /></ApiProvider>
+    return <ApiProvider value={api}><LoginPage onLogin={signIn} onContinueInvitation={invitationContinuation && retainedInvitationToken ? () => navigate('/accept-invitation') : undefined} /></ApiProvider>
   }
 
   const choices = workspaceOptions(session)
