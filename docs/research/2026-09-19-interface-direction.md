@@ -41,3 +41,25 @@ Operations presents job type, safe status, attempts and timestamps, with retry o
 All controls have labels, keyboard focus and appropriate disabled/pending states. Switching study/date must cancel or ignore older responses. Session expiration returns a clear sign-in state. Accounts without an active workspace get an explanation and sign-out. Date-only values render without time-zone shifts; intraday UTC and original offsets are distinguished.
 
 At 390 px width, collapse navigation into an accessible menu, stack panels, keep primary actions reachable, and confine unavoidable wide tables to named scroll regions. Charts retain a text summary and units. Honor reduced motion. Verify actual login, upload, source actions, research selection/export and admin invitation flows in the in-app browser at desktop and phone widths; component tests alone are not visual acceptance.
+
+## API integration details
+
+Use the implemented OpenAPI contract, not guessed response fields. The public
+`/api/runtime` response controls demonstration and provider-availability copy;
+`/api/auth/me` supplies current capabilities, the patient identifier, and the
+in-memory CSRF token. A typed client must handle structured validation failures,
+safe error messages, and expired sessions consistently. Use same-origin `/api`
+requests through the development proxy, matching the deployed origin model.
+
+The current invitation URL is `/accept-invitation?token=...`. Support that exact
+route, keep the token only in temporary component state, remove it from the
+address bar after capture, and use a no-referrer policy. Never include it in
+logs, persistent browser storage, or screenshots. New and existing accounts
+follow the actual acceptance response; do not assume acceptance always creates
+an immediately authenticated new account.
+
+Download exports through their authorized API route with useful handling of
+revoked access. Clear prior results when a scope request fails, and cancel or
+ignore responses from a previous study, participant, date range, or account.
+An unavailable raw-detail date must lead to a useful availability explanation
+and selectable dates; do not fabricate detail from daily-only summaries.
