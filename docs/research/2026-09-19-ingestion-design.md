@@ -20,6 +20,8 @@ Jobs have durable state, attempt count, next attempt time, lease deadline and an
 
 Check active user/participation before fetch and again at publication. Scheduled jobs use the separate worker process; request-serving API processes never start schedulers. Connections can disconnect independently of sharing. Withdrawn or otherwise disallowed participation stops further collection, and completed exports lose download permission when their required sharing grant is removed.
 
+For multiple studies, collection requires at least one eligible, active, consented and sharing enrollment in an active study. Withdrawal removes the particular study's access; collection stops when no qualifying study remains. A disconnected source cannot collect even if another enrollment qualifies. Do not describe a single-study withdrawal as stopping all collection while the participant still shares with another study.
+
 ## Reconciliation rules
 
 Repeated identical contributions are idempotent per participant. A source logical record key with a newer revision replaces its earlier version; equal timestamps alone are not an identity guarantee. Equivalent measurements from recognized overlapping sources can be collapsed for analysis with lineage retained. Conflicts must have a deterministic, documented decision and a visible conflict flag/count; overlapping step intervals must never be silently added. If an ambiguous partial overlap cannot be resolved without inventing observations, reject that publication with an actionable issue and preserve the previous data. Sleep updates replace the complete session revision, including its stage set, rather than appending duplicate stages.

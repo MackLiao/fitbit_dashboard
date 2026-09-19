@@ -28,7 +28,7 @@ Navigation: Overview, My data, Contribute, Participation. The overview prioritiz
 
 Contribute has two substantive panels: Upload an archive and Automatic collection. The upload panel names the supported demonstration format, offers its sample download, accepts a real ZIP, and shows the resulting receipt/history with safe errors. The collection panel names the mock source, connection state, last/next sync where available, and real connect, sync and disconnect actions. No flow asks for nonexistent Google credentials or suggests the mock source is a connected Fitbit account.
 
-Participation lists studies independently, with enrollment state, demonstration consent, sharing state and appropriate actions. A withdrawal confirmation states the actual consequence: future collection and researcher access stop, while existing records remain under the currently documented retention behavior. Consent text is explicitly for the demonstration. The patient retains access to their own stored data after withdrawal.
+Participation lists studies independently, with enrollment state, demonstration consent, sharing state and appropriate actions. A withdrawal confirmation states the actual consequence: that study's researcher access stops; future collection stops when no eligible, actively sharing, consented study remains. Disconnecting the source stops its collection regardless of other study enrollments. Existing records remain under the documented retention behavior, and the patient retains access to their own stored data. Consent text is explicitly for the demonstration.
 
 ## Admin workspace
 
