@@ -13,3 +13,11 @@ The ZIP contains predictable CSV names and `manifest.json`. The manifest records
 Daily exports can include clearly labeled synthetic daily-only history. Source-resolution exports contain only stored raw observations; do not generate fake raw data to match the daily history. Empty selections and missing detail receive meaningful results or validation messages rather than misleading all-zero files. If an export exceeds configured resource limits, fail with an actionable status and no downloadable partial archive.
 
 Keep generation in the worker and stream rows/files with bounded memory. API plotting endpoints have explicit point/range limits and use server aggregation, exposing the aggregation and coverage in metadata. User navigation should select available detail dates instead of leaving a valid dataset behind an unexplained blank chart.
+
+## Reproducible demonstration and measurement
+
+Use a documented deterministic seed and calendar anchor for the initial three-year dataset. Persist or fix the anchor so that rerunning the seed does not change the meaning of existing synthetic revisions. Generate in bounded batches, preserve intentional missing days and zero observations, and leave existing enrollment, sharing and withdrawal choices intact. A fresh setup should have exactly 100 primary-study participants, including the documented patient account; any second-study access-denial fixtures are reported separately.
+
+Record actual populated counts by measure, dates, raw partitions, raw rows and sleep stages. Three calendar years can include a leap day; do not silently substitute 1,095 days while labeling the range otherwise. Daily history and selected raw windows must remain visibly distinct in seed output and the handoff.
+
+Measure seed duration, a representative recent coverage query, a three-year daily query, a bounded intraday query, and daily/detail export duration and output size. State machine/runtime versions, cold versus warm conditions, selected participant count and date range. A benchmark of daily summaries and selected raw windows does not establish performance for continuous second-resolution heart rate across the entire cohort history. Keep the benchmark executable and its reported input size checkable.
