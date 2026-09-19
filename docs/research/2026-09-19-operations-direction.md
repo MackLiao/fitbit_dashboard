@@ -20,6 +20,15 @@ return connection credentials or private filesystem paths.
 
 Use existing project lockfiles. Discover suitable runtime binaries with clear override variables, then documented environment-specific fallbacks. Current build host has uv, Python 3.11.12, PostgreSQL 14.18 and a bundled Node 24.19 runtime; avoid baking personal absolute paths into the portable lab configuration. Leave logs readable for diagnosis but do not log session, invitation or source tokens. Bind the demonstration web/API only to loopback.
 
+Keep substantial temporary files and package caches on the workspace volume as
+well: use owned `.local/` locations for pytest artifacts, benchmark files, uv
+and pnpm caches where needed. The build encountered an actual system-volume
+space limit when PostgreSQL WAL lived under `/private/tmp`; its full-seed
+verification was rerun with the database on `/Volumes/Workspace`. A short
+temporary socket directory is fine, but the database data directory and WAL
+must remain with the project. Report insufficient space before bulk setup,
+and do not clean unrelated system files or services.
+
 ## Lab package
 
 Ship a Compose package for PostgreSQL 16+, API, worker and a web/reverse-proxy service with configurable HTTPS hostname. Build the frontend once and serve its static assets with a same-origin `/api` proxy. Private database and source/normalized/export volumes are never mounted into the public static directory. Do not publish the database port. Run application services as a non-root user; explicitly document any required writable volume ownership.
