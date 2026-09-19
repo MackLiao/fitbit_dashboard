@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 
 import { ApiClient, ApiError } from './api/client'
 import { ApiProvider } from './api/context'
@@ -19,6 +20,8 @@ import { ResearchComparePage } from './pages/research/ComparePage'
 import { ResearchExportsPage } from './pages/research/ExportsPage'
 import { ResearchOverviewPage } from './pages/research/OverviewPage'
 import { ResearchParticipantsPage } from './pages/research/ParticipantsPage'
+import { ResearchScopeProvider } from './pages/research/ResearchScope'
+import type { ResearchCompareSelection } from './pages/research/ResearchScope'
 
 type WorkspaceKind = 'research' | 'patient' | 'admin'
 type Workspace = { value: string; kind: WorkspaceKind; label: string; studyId?: string; studyCode?: string | null }
@@ -124,30 +127,32 @@ function RoutedWorkspace({
   path,
   researchRanges,
   setResearchRanges,
+  researchCompareSelection,
+  setResearchCompareSelection,
   navigate,
 }: {
   workspace: Workspace
   path: string
   researchRanges: Record<string, { startDate: string; endDate: string }>
   setResearchRanges: (update: (current: Record<string, { startDate: string; endDate: string }>) => Record<string, { startDate: string; endDate: string }>) => void
+  researchCompareSelection: ResearchCompareSelection | null
+  setResearchCompareSelection: Dispatch<SetStateAction<ResearchCompareSelection | null>>
   navigate: (path: string) => void
 }) {
   const routePath = path.split('?')[0] ?? path
   if (workspace.kind === 'research' && workspace.studyId) {
     const studyId = workspace.studyId
+    const updateRange = (range: { startDate: string; endDate: string }) => setResearchRanges((current) => ({ ...current, [studyId]: range }))
+    let page: ReactNode
     if (routePath === '/research/overview' || routePath === '/') {
-      return <ResearchOverviewPage
-        studyId={studyId}
+      page = <ResearchOverviewPage
         studyCode={workspace.studyCode ?? null}
-        range={researchRanges[studyId] ?? null}
-        onRangeChange={(range) => setResearchRanges((current) => ({ ...current, [studyId]: range }))}
         onOpenParticipant={(participantId) => navigate(`/research/participants?participant=${encodeURIComponent(participantId)}`)}
       />
-    }
-    const range = researchRanges[studyId] ?? null
-    if (routePath === '/research/participants') return <ResearchParticipantsPage studyId={studyId} range={range} initialParticipantId={new URLSearchParams(path.split('?')[1] ?? '').get('participant')} />
-    if (routePath === '/research/compare') return <ResearchComparePage studyId={studyId} range={range} />
-    return <ResearchExportsPage studyId={studyId} range={range} />
+    } else if (routePath === '/research/participants') page = <ResearchParticipantsPage initialParticipantId={new URLSearchParams(path.split('?')[1] ?? '').get('participant')} />
+    else if (routePath === '/research/compare') page = <ResearchComparePage />
+    else page = <ResearchExportsPage />
+    return <ResearchScopeProvider studyId={studyId} range={researchRanges[studyId] ?? null} onRangeChange={updateRange} compareSelection={researchCompareSelection} onCompareSelectionChange={setResearchCompareSelection}>{page}</ResearchScopeProvider>
   }
   if (workspace.kind === 'patient') {
     if (routePath === '/patient/data') return <PatientDataPage />
@@ -168,6 +173,7 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null)
   const [workspaceValue, setWorkspaceValue] = useState<string | null>(null)
   const [researchRanges, setResearchRanges] = useState<Record<string, { startDate: string; endDate: string }>>({})
+  const [researchCompareSelection, setResearchCompareSelection] = useState<ResearchCompareSelection | null>(null)
   const clientRef = useRef<ApiClient | null>(null)
   const invitationToken = useMemo(captureInvitationToken, [])
 
@@ -177,6 +183,7 @@ export function App() {
         setSession(null)
         setWorkspaceValue(null)
         setResearchRanges({})
+        setResearchCompareSelection(null)
       },
     })
   }
@@ -219,6 +226,7 @@ export function App() {
     const first = workspaceOptions(user)[0]
     setWorkspaceValue(first?.value ?? null)
     setResearchRanges({})
+    setResearchCompareSelection(null)
     if (first) navigate(defaultPath(first))
   }
 
@@ -232,6 +240,7 @@ export function App() {
     setSession(null)
     setWorkspaceValue(null)
     setResearchRanges({})
+    setResearchCompareSelection(null)
     client.clearSession()
     navigate('/')
     void logout.catch(() => undefined)
@@ -241,8 +250,8 @@ export function App() {
     if (!invitationToken) throw new ApiError(400, 'This invitation link is incomplete or has already been removed from this page.')
     const result = await api.acceptInvitation(invitationToken, password)
     retainedInvitationToken = null
-    if (!result.requires_login && result.csrf_token) {
-      client.setCsrfToken(result.csrf_token)
+    if (!result.requires_login) {
+      if (result.csrf_token) client.setCsrfToken(result.csrf_token)
       const user = await api.me()
       establishSession(user)
     }
@@ -266,6 +275,7 @@ export function App() {
     const next = choices.find((choice) => choice.value === nextValue)
     if (!next) return
     setWorkspaceValue(next.value)
+    setResearchCompareSelection(null)
     navigate(defaultPath(next))
   }
 
@@ -283,8 +293,8 @@ export function App() {
         email={session.email}
         onLogout={signOut}
       >
-        <RoutedWorkspace workspace={workspace} path={routedPath} researchRanges={researchRanges} setResearchRanges={setResearchRanges} navigate={navigate} />
-        {runtime && !runtime.live_google_available ? <p className="runtime-note">Live Google OAuth, account linking, token transport, and Takeout import are not implemented in this local build.</p> : null}
+        <RoutedWorkspace workspace={workspace} path={routedPath} researchRanges={researchRanges} setResearchRanges={setResearchRanges} researchCompareSelection={researchCompareSelection} setResearchCompareSelection={setResearchCompareSelection} navigate={navigate} />
+        {runtime && !runtime.live_google_available ? <p className="runtime-note">Live Google syncing and Google Takeout uploads are unavailable in this demonstration.</p> : null}
       </AppShell>
     </ApiProvider>
   )

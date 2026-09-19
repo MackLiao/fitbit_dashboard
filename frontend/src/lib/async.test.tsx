@@ -11,7 +11,7 @@ function deferred<T>() {
 
 function Probe({ scope, load }: { scope: string; load: (scope: string, signal: AbortSignal) => Promise<string> }) {
   const resource = useAsyncResource(scope, (signal) => load(scope, signal))
-  return <output>{resource.status === 'ready' ? resource.data : resource.status}</output>
+  return <output data-key={resource.key ?? ''}>{resource.status === 'ready' ? resource.data : resource.status}</output>
 }
 
 describe('useAsyncResource', () => {
@@ -24,6 +24,7 @@ describe('useAsyncResource', () => {
     expect(screen.getByText('loading')).toBeVisible()
     view.rerender(<Probe scope="new-person" load={load} />)
     expect(screen.getByText('loading')).toBeVisible()
+    expect(screen.getByText('loading')).toHaveAttribute('data-key', 'new-person')
 
     await act(async () => { newRequest.resolve('new result') })
     expect(screen.getByText('new result')).toBeVisible()

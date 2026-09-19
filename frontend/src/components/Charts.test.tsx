@@ -2,11 +2,10 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
-import { DailyLineChart } from './Charts'
+import { DailyLineChart, DailyValuesTable, IntradayLineChart, SleepTimeline } from './Charts'
 
 describe('DailyLineChart', () => {
-  it('makes a single recorded daily value readable with axis context and a daily value table', async () => {
-    const user = userEvent.setup()
+  it('makes a single recorded daily value readable with axis context and a full-width daily value table', () => {
     render(<DailyLineChart metric="steps" startDate="2026-03-08" endDate="2026-03-08" rows={[{
       local_date: '2026-03-08', metric: 'steps', value_integer: 8421, value_decimal: null, observed_count: 1, raw_observation_count: 1, provenance: 'fixture', conflict_count: 0, summary_revision_id: 'summary-1',
     }]} />)
@@ -14,8 +13,43 @@ describe('DailyLineChart', () => {
     expect(screen.getAllByText('0').length).toBeGreaterThan(0)
     expect(screen.getAllByText('8,421').length).toBeGreaterThan(0)
     expect(screen.getAllByText('8,421 steps').length).toBeGreaterThan(0)
-    await user.click(screen.getByText('Read daily values'))
+    render(<DailyValuesTable startDate="2026-03-08" endDate="2026-03-08" rows={[{
+      local_date: '2026-03-08', metric: 'steps', value_integer: 8421, value_decimal: null, observed_count: 1, raw_observation_count: 1, provenance: 'fixture', conflict_count: 0, summary_revision_id: 'summary-1',
+    }]} />)
     expect(screen.getByRole('cell', { name: 'Mar 8, 2026' })).toBeVisible()
     expect(screen.getByRole('cell', { name: '8,421 steps' })).toBeVisible()
+  })
+
+  it('positions intraday samples by UTC elapsed time and labels the UTC axes', () => {
+    const { container } = render(<IntradayLineChart title="Observed samples" unit="beats per minute" originalObservationCount={3} aggregation="Raw samples" points={[
+      { instant: '2026-03-08T00:00:00Z', value: 60 },
+      { instant: '2026-03-08T00:01:00Z', value: 61 },
+      { instant: '2026-03-08T12:00:00Z', value: 62 },
+    ]} />)
+
+    expect(screen.getByText('UTC time')).toBeVisible()
+    const points = [...container.querySelectorAll('.chart-detail-point')]
+    expect(points).toHaveLength(3)
+    const x = points.map((point) => Number(point.getAttribute('cx')))
+    expect(x[1]! - x[0]!).toBeLessThan(x[2]! - x[1]!)
+  })
+
+  it('uses sleep-stage elapsed durations and exposes stage instants and offsets to keyboard users', async () => {
+    const user = userEvent.setup()
+    render(<SleepTimeline sessions={[{
+      session_revision_id: 'session-1', contributing_revision_ids: [], end_local_date: '2026-03-08',
+      start_time_utc: '2026-03-08T00:00:00Z', end_time_utc: '2026-03-08T03:00:00Z', start_offset_seconds: -28800, end_offset_seconds: -28800,
+      sleep_type: 'main', processed: true, stages_status: 'available', asleep_minutes: '180', provenance: 'fixture', synthetic: true, synthetic_status: 'synthetic',
+      stages: [
+        { position: 0, stage_type: 'deep', start_time_utc: '2026-03-08T00:00:00Z', end_time_utc: '2026-03-08T00:10:00Z', start_offset_seconds: -28800, end_offset_seconds: -28800 },
+        { position: 1, stage_type: 'light', start_time_utc: '2026-03-08T01:00:00Z', end_time_utc: '2026-03-08T03:00:00Z', start_offset_seconds: -28800, end_offset_seconds: -28800 },
+      ],
+    }]} />)
+
+    const deep = screen.getByRole('button', { name: /Deep.*UTC−08:00/i })
+    const light = screen.getByRole('button', { name: /Light.*UTC−08:00/i })
+    expect(Number(light.getAttribute('data-duration-percent'))).toBeGreaterThan(Number(deep.getAttribute('data-duration-percent')))
+    await user.click(deep)
+    expect(screen.getByText(/Selected deep stage:/i)).toBeVisible()
   })
 })

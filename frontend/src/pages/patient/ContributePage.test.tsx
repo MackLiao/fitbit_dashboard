@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -40,6 +40,7 @@ describe('PatientContributePage', () => {
     await waitFor(() => expect(api.patient.upload).toHaveBeenCalledOnce())
     await waitFor(() => expect(api.patient.contribution).toHaveBeenCalledWith('job-1', expect.anything()))
     expect(await screen.findByText('succeeded')).toBeVisible()
+    expect(screen.getByText('The archive import completed and stored records are ready to review.')).toBeVisible()
     expect(screen.getByText(/Finished Mar 8, 12:01 UTC/)).toBeVisible()
     await waitFor(() => expect(api.patient.contributions).toHaveBeenCalledTimes(3))
   })
@@ -70,5 +71,43 @@ describe('PatientContributePage', () => {
     await user.click(screen.getByRole('button', { name: 'Reconnect mock source' }))
 
     await waitFor(() => expect(api.patient.connectMock).toHaveBeenCalledOnce())
+  })
+
+  it('keeps a sync receipt with the mock source rather than the archive upload control', async () => {
+    const syncReceipt = { ...queuedReceipt, id: 'sync-1', kind: 'sync_source' as const }
+    const api = {
+      patient: {
+        providerStatus: vi.fn().mockResolvedValue({ demo_mode: true, mock_available: true, live_google_available: false, synthetic_notice: 'Synthetic only.' }),
+        contributions: vi.fn().mockResolvedValue([]),
+        sources: vi.fn().mockResolvedValue([{ id: 'source-1', provider: 'mock', is_mock: true, status: 'active', next_sync_at: null, last_synced_at: null, last_error_code: null, disconnected_at: null }]),
+        sync: vi.fn().mockResolvedValue(syncReceipt),
+        contribution: vi.fn().mockResolvedValue({ ...syncReceipt, status: 'succeeded', completed_at: '2026-03-08T12:01:00Z' }),
+      },
+    } as unknown as FieldworkApi
+    const user = userEvent.setup()
+    render(<ApiProvider value={api}><PatientContributePage /></ApiProvider>)
+
+    await user.click(await screen.findByRole('button', { name: 'Sync historical fixture now' }))
+    await waitFor(() => expect(api.patient.sync).toHaveBeenCalledWith('source-1'))
+    const sourcePanel = screen.getByRole('heading', { name: 'Mock source' }).closest('section')
+    const uploadPanel = screen.getByRole('heading', { name: 'Upload an archive' }).closest('section')
+    expect(sourcePanel).not.toBeNull()
+    expect(uploadPanel).not.toBeNull()
+    expect(await within(sourcePanel!).findByText(/The mock historical sync completed and stored records are ready to review/)).toBeVisible()
+    expect(within(uploadPanel!).queryByText(/The mock historical sync completed and stored records are ready to review/)).not.toBeInTheDocument()
+  })
+
+  it('shows a source-resource failure instead of offering an unverified connect action', async () => {
+    const api = {
+      patient: {
+        providerStatus: vi.fn().mockResolvedValue({ demo_mode: true, mock_available: true, live_google_available: false, synthetic_notice: 'Synthetic only.' }),
+        contributions: vi.fn().mockResolvedValue([]),
+        sources: vi.fn().mockRejectedValue(new Error('source listing failed')),
+      },
+    } as unknown as FieldworkApi
+    render(<ApiProvider value={api}><PatientContributePage /></ApiProvider>)
+
+    expect(await screen.findByText('The request could not be completed.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Connect mock source' })).not.toBeInTheDocument()
   })
 })

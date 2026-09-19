@@ -8,7 +8,7 @@ import { PersonalTrends } from './PersonalTrends'
 
 export function PatientOverviewPage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const api = useApi()
-  const { available, range, setRange } = usePatientRange()
+  const { available, range, committedRange, setRange, setRangeIsValid } = usePatientRange()
   const contributions = useAsyncResource('patient-contribution-summary', (signal) => api.patient.contributions({ signal }))
   const sources = useAsyncResource('patient-source-summary', (signal) => api.patient.sources({ signal }))
   const participation = useAsyncResource('patient-participation-summary', (signal) => api.patient.participation({ signal }))
@@ -29,8 +29,8 @@ export function PatientOverviewPage({ onNavigate }: { onNavigate: (path: string)
       </section>
       {available.status === 'error' ? <ErrorState message={available.error.message} /> : null}
       {available.status === 'ready' && !available.data.daily_last_date ? <EmptyState title="No personal data is available">Contribute a supported synthetic archive once an eligible participation is active.</EmptyState> : null}
-      {available.status === 'ready' ? <section className="panel personal-scope"><div><span className="panel-label">Your displayed range</span><p>Available daily history: {available.data.daily_first_date ? calendarDateLabel(available.data.daily_first_date) : '—'} to {available.data.daily_last_date ? calendarDateLabel(available.data.daily_last_date) : '—'}.</p></div><PatientRangeControls range={range} onChange={setRange} bounds={{ first: available.data.daily_first_date, last: available.data.daily_last_date }} /></section> : null}
-      <PersonalTrends range={range} compact />
+      {available.status === 'ready' ? <section className="panel personal-scope"><div><span className="panel-label">Your displayed range</span><p>Available daily history: {available.data.daily_first_date ? calendarDateLabel(available.data.daily_first_date) : '—'} to {available.data.daily_last_date ? calendarDateLabel(available.data.daily_last_date) : '—'}.</p></div><PatientRangeControls range={committedRange} onChange={setRange} onValidityChange={setRangeIsValid} bounds={{ first: available.data.daily_first_date, last: available.data.daily_last_date }} /></section> : null}
+      <PersonalTrends range={range} availableStatus={available.status} hasAvailableHistory={Boolean(available.status === 'ready' && available.data.daily_last_date)} compact />
       {participation.status === 'error' ? <ErrorState message={participation.error.message} /> : null}
     </section>
   )

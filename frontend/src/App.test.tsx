@@ -150,4 +150,34 @@ describe('App session routing', () => {
 
     await expect(screen.findByRole('heading', { name: 'Accept your invitation' })).resolves.toBeVisible()
   })
+
+  it('refreshes an authenticated accepted invitation even when the API retains the existing CSRF token', async () => {
+    window.history.replaceState({}, '', '/accept-invitation?token=authenticated-token')
+    let meCalls = 0
+    const fetch = vi.fn((input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) {
+        meCalls += 1
+        return Promise.resolve(json(meCalls === 1
+          ? { id: 'user-1', email: 'existing@example.test', participant_id: null, csrf_token: 'existing-csrf', roles: [{ role: 'admin', study_id: null, study_code: null }] }
+          : { id: 'user-1', email: 'existing@example.test', participant_id: null, csrf_token: 'refreshed-csrf', roles: [{ role: 'researcher', study_id: 'study-1', study_code: 'DEMO' }] },
+        ))
+      }
+      if (target.endsWith('/api/invitations/accept')) return Promise.resolve(json({
+        account_created: false, requires_login: false, email: 'existing@example.test', enrollment_id: null, participant_code: null, csrf_token: null,
+      }))
+      if (target.endsWith('/api/research/studies/study-1/participants')) return Promise.resolve(json([]))
+      return Promise.resolve(json({ detail: 'not found' }, 404))
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Accept your invitation' })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Accept invitation' }))
+
+    await waitFor(() => expect(meCalls).toBe(2))
+    expect(await screen.findByRole('navigation', { name: 'Research workspace' })).toBeVisible()
+    expect(fetch).toHaveBeenCalledWith('/api/invitations/accept', expect.objectContaining({ headers: expect.any(Headers) }))
+  })
 })

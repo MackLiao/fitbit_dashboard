@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { calendarDateLabel, dailySeries, decimalValue } from './data'
+import { calendarDateLabel, calendarDates, dailySeries, decimalValue, validateCalendarRange } from './data'
 
 describe('calendar and measurement utilities', () => {
   it('formats an API calendar date without browser time-zone conversion', () => {
@@ -23,5 +23,13 @@ describe('calendar and measurement utilities', () => {
       { date: '2026-03-08', value: null },
       { date: '2026-03-09', value: 72.4 },
     ])
+  })
+
+  it('does not enumerate incomplete, reversed, or excessive calendar ranges', () => {
+    expect(calendarDates('', '2026-03-08')).toEqual([])
+    expect(calendarDates('2026-03-09', '2026-03-08')).toEqual([])
+    expect(calendarDates('2020-01-01', '2035-01-01')).toEqual([])
+    expect(validateCalendarRange('2026-03-09', '2026-03-08')).toMatch(/end date/i)
+    expect(validateCalendarRange('2023-03-09', '2026-03-08', 366)).toMatch(/366/)
   })
 })
