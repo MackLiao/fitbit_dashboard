@@ -1,0 +1,287 @@
+"""Explicit administrator-only account and study management routes."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session as OrmSession
+
+from app.api.dependencies import AuthContext, require_admin_read, require_admin_write
+from app.db import get_db
+from app.models import AuditEvent, Invitation, Membership, MembershipRole, Study, User
+from app.schemas import (
+    AdminUserResponse,
+    AdminUserUpdateRequest,
+    AuditEventResponse,
+    CreatedInvitationResponse,
+    InvitationCreateRequest,
+    InvitationResponse,
+    MembershipCreateRequest,
+    MembershipResponse,
+    MembershipUpdateRequest,
+    StudyCreateRequest,
+    StudyResponse,
+    StudyUpdateRequest,
+)
+from app.security import generate_token, hash_token, normalize_email, record_audit
+
+router = APIRouter(prefix="/api/admin", tags=["administration"])
+
+
+def _not_found(kind: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{kind} was not found.")
+
+
+@router.get("/studies", response_model=list[StudyResponse])
+def list_studies(
+    _: AuthContext = Depends(require_admin_read), db: OrmSession = Depends(get_db)
+) -> list[Study]:
+    return list(db.scalars(select(Study).order_by(Study.code)))
+
+
+@router.post("/studies", response_model=StudyResponse, status_code=status.HTTP_201_CREATED)
+def create_study(
+    payload: StudyCreateRequest,
+    auth: AuthContext = Depends(require_admin_write),
+    db: OrmSession = Depends(get_db),
+) -> Study:
+    if db.scalar(select(Study.id).where(Study.code == payload.code)) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Study code already exists."
+        )
+    study = Study(code=payload.code, name=payload.name)
+    db.add(study)
+    db.flush()
+    record_audit(
+        db,
+        event_type="study.created",
+        target_type="study",
+        target_id=study.id,
+        actor_user_id=auth.user.id,
+        study_id=study.id,
+        details={"code": study.code},
+    )
+    return study
+
+
+@router.patch("/studies/{study_id}", response_model=StudyResponse)
+def update_study(
+    study_id: uuid.UUID,
+    payload: StudyUpdateRequest,
+    auth: AuthContext = Depends(require_admin_write),
+    db: OrmSession = Depends(get_db),
+) -> Study:
+    study = db.get(Study, study_id)
+    if study is None:
+        raise _not_found("Study")
+    changes = payload.model_dump(exclude_none=True)
+    if not changes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No study changes were supplied.",
+        )
+    for key, value in changes.items():
+        setattr(study, key, value)
+    record_audit(
+        db,
+        event_type="study.updated",
+        target_type="study",
+        target_id=study.id,
+        actor_user_id=auth.user.id,
+        study_id=study.id,
+        details={"fields": sorted(changes)},
+    )
+    return study
+
+
+@router.get("/users", response_model=list[AdminUserResponse])
+def list_users(
+    _: AuthContext = Depends(require_admin_read), db: OrmSession = Depends(get_db)
+) -> list[User]:
+    return list(db.scalars(select(User).order_by(User.email)))
+
+
+@router.patch("/users/{user_id}", response_model=AdminUserResponse)
+def update_user(
+    user_id: uuid.UUID,
+    payload: AdminUserUpdateRequest,
+    auth: AuthContext = Depends(require_admin_write),
+    db: OrmSession = Depends(get_db),
+) -> User:
+    user = db.get(User, user_id)
+    if user is None:
+        raise _not_found("User")
+    user.is_active = payload.is_active
+    record_audit(
+        db,
+        event_type="user.active_changed",
+        target_type="user",
+        target_id=user.id,
+        actor_user_id=auth.user.id,
+        details={"is_active": user.is_active},
+    )
+    return user
+
+
+@router.get("/invitations", response_model=list[InvitationResponse])
+def list_invitations(
+    _: AuthContext = Depends(require_admin_read), db: OrmSession = Depends(get_db)
+) -> list[Invitation]:
+    return list(db.scalars(select(Invitation).order_by(Invitation.created_at.desc())))
+
+
+@router.post(
+    "/invitations", response_model=CreatedInvitationResponse, status_code=status.HTTP_201_CREATED
+)
+def create_invitation(
+    payload: InvitationCreateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_admin_write),
+    db: OrmSession = Depends(get_db),
+) -> CreatedInvitationResponse:
+    if payload.study_id is not None:
+        study = db.get(Study, payload.study_id)
+        if study is None:
+            raise _not_found("Study")
+        if not study.is_active:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Study is inactive.")
+    token = generate_token()
+    invitation = Invitation(
+        email=normalize_email(str(payload.email)),
+        role=payload.role,
+        study_id=payload.study_id,
+        token_hash=hash_token(token),
+        expires_at=datetime.now(UTC) + timedelta(hours=payload.expires_in_hours),
+        created_by_user_id=auth.user.id,
+    )
+    db.add(invitation)
+    db.flush()
+    record_audit(
+        db,
+        event_type="invitation.created",
+        target_type="invitation",
+        target_id=invitation.id,
+        actor_user_id=auth.user.id,
+        study_id=invitation.study_id,
+        details={"role": invitation.role.value, "expires_in_hours": payload.expires_in_hours},
+    )
+    acceptance_url = (
+        f"{request.app.state.settings.public_web_origin.rstrip('/')}/accept-invitation?"
+        f"{urlencode({'token': token})}"
+    )
+    return CreatedInvitationResponse(
+        id=invitation.id,
+        email=invitation.email,
+        role=invitation.role,
+        study_id=invitation.study_id,
+        expires_at=invitation.expires_at,
+        accepted_at=invitation.accepted_at,
+        created_at=invitation.created_at,
+        token=token,
+        acceptance_url=acceptance_url,
+    )
+
+
+@router.get("/memberships", response_model=list[MembershipResponse])
+def list_memberships(
+    _: AuthContext = Depends(require_admin_read), db: OrmSession = Depends(get_db)
+) -> list[Membership]:
+    return list(db.scalars(select(Membership).order_by(Membership.created_at)))
+
+
+@router.post("/memberships", response_model=MembershipResponse, status_code=status.HTTP_201_CREATED)
+def create_membership(
+    payload: MembershipCreateRequest,
+    auth: AuthContext = Depends(require_admin_write),
+    db: OrmSession = Depends(get_db),
+) -> Membership:
+    if db.get(User, payload.user_id) is None:
+        raise _not_found("User")
+    if payload.study_id is not None and db.get(Study, payload.study_id) is None:
+        raise _not_found("Study")
+    existing = db.scalar(
+        select(Membership).where(
+            Membership.user_id == payload.user_id,
+            Membership.study_id == payload.study_id,
+            Membership.role == payload.role,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Membership already exists."
+        )
+    membership = Membership(
+        user_id=payload.user_id,
+        study_id=payload.study_id,
+        role=payload.role,
+        is_active=True,
+    )
+    db.add(membership)
+    db.flush()
+    record_audit(
+        db,
+        event_type="membership.created",
+        target_type="membership",
+        target_id=membership.id,
+        actor_user_id=auth.user.id,
+        study_id=membership.study_id,
+        details={"role": membership.role.value, "is_active": membership.is_active},
+    )
+    return membership
+
+
+@router.patch("/memberships/{membership_id}", response_model=MembershipResponse)
+def update_membership(
+    membership_id: uuid.UUID,
+    payload: MembershipUpdateRequest,
+    auth: AuthContext = Depends(require_admin_write),
+    db: OrmSession = Depends(get_db),
+) -> Membership:
+    membership = db.get(Membership, membership_id)
+    if membership is None:
+        raise _not_found("Membership")
+    changes = payload.model_dump(exclude_none=True)
+    if not changes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No membership changes were supplied.",
+        )
+    new_role = changes.get("role", membership.role)
+    if membership.study_id is None and new_role != MembershipRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Global memberships are admin-only.",
+        )
+    if membership.study_id is not None and new_role != MembershipRole.RESEARCHER:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Study memberships are researcher-only.",
+        )
+    for key, value in changes.items():
+        setattr(membership, key, value)
+    record_audit(
+        db,
+        event_type="membership.updated",
+        target_type="membership",
+        target_id=membership.id,
+        actor_user_id=auth.user.id,
+        study_id=membership.study_id,
+        details={"fields": sorted(changes)},
+    )
+    return membership
+
+
+@router.get("/audits", response_model=list[AuditEventResponse])
+def list_audits(
+    limit: int = 100,
+    _: AuthContext = Depends(require_admin_read),
+    db: OrmSession = Depends(get_db),
+) -> list[AuditEvent]:
+    bounded_limit = max(1, min(limit, 250))
+    return list(
+        db.scalars(select(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(bounded_limit))
+    )
