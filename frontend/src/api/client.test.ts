@@ -2,6 +2,20 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from './client'
 
+function streamedResponse(contentType: string) {
+  let body!: ReadableStreamDefaultController<Uint8Array>
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { body = controller },
+  }), { headers: { 'Content-Type': contentType } })
+  return {
+    response,
+    finish(value: string) {
+      body.enqueue(new TextEncoder().encode(value))
+      body.close()
+    },
+  }
+}
+
 describe('ApiClient', () => {
   it('attaches the in-memory CSRF token to an unsafe request', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
@@ -88,6 +102,49 @@ describe('ApiClient', () => {
 
     await expect(oldDownload).rejects.toMatchObject({ status: 401 })
     expect(client.csrfToken).toBe('session-b')
+  })
+
+  it('discards an authenticated JSON body that completes after the session changes', async () => {
+    const pending = streamedResponse('application/json')
+    const bodyRead = vi.spyOn(pending.response, 'json')
+    const client = new ApiClient({ fetchImpl: vi.fn().mockResolvedValue(pending.response) })
+
+    client.setCsrfToken('session-a')
+    const request = client.get('/auth/me')
+    for (let step = 0; step < 4 && !bodyRead.mock.calls.length; step += 1) await Promise.resolve()
+    expect(bodyRead).toHaveBeenCalledOnce()
+    client.clearSession()
+    client.setCsrfToken('session-b')
+    pending.finish(JSON.stringify({ id: 'old-user' }))
+
+    await expect(request).rejects.toMatchObject({ status: 401 })
+    expect(client.csrfToken).toBe('session-b')
+  })
+
+  it('discards streamed authenticated upload and download bodies after the session changes', async () => {
+    const uploadBody = streamedResponse('application/json')
+    const uploadRead = vi.spyOn(uploadBody.response, 'json')
+    const uploadClient = new ApiClient({ fetchImpl: vi.fn().mockResolvedValue(uploadBody.response) })
+    uploadClient.setCsrfToken('upload-a')
+    const upload = uploadClient.uploadWithStatus('/patient/contributions/upload', new FormData())
+    for (let step = 0; step < 4 && !uploadRead.mock.calls.length; step += 1) await Promise.resolve()
+    expect(uploadRead).toHaveBeenCalledOnce()
+    uploadClient.clearSession()
+    uploadClient.setCsrfToken('upload-b')
+    uploadBody.finish(JSON.stringify({ id: 'old-upload' }))
+    await expect(upload).rejects.toMatchObject({ status: 401 })
+
+    const downloadBody = streamedResponse('application/zip')
+    const downloadRead = vi.spyOn(downloadBody.response, 'blob')
+    const downloadClient = new ApiClient({ fetchImpl: vi.fn().mockResolvedValue(downloadBody.response) })
+    downloadClient.setCsrfToken('download-a')
+    const download = downloadClient.download('/research/exports/export-a/download')
+    for (let step = 0; step < 4 && !downloadRead.mock.calls.length; step += 1) await Promise.resolve()
+    expect(downloadRead).toHaveBeenCalledOnce()
+    downloadClient.clearSession()
+    downloadClient.setCsrfToken('download-b')
+    downloadBody.finish('private-export')
+    await expect(download).rejects.toMatchObject({ status: 401 })
   })
 
   it('uses a safe invalid-credentials message for a login 401', async () => {

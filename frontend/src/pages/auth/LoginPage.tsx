@@ -8,11 +8,13 @@ export function LoginPage({
   signOutNotice = null,
   onRetrySignOut,
   onContinueInvitation,
+  accountOperationPending = false,
 }: {
   onLogin: (email: string, password: string) => Promise<void>
   signOutNotice?: { message: string; retryable: boolean } | null
   onRetrySignOut?: () => void
   onContinueInvitation?: () => void
+  accountOperationPending?: boolean
 }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -41,14 +43,15 @@ export function LoginPage({
         <h1 id="sign-in-title">Sign in</h1>
         <p>Use an invited Fieldwork account to access the local demonstration.</p>
         {signOutNotice ? <section className="form-error sign-out-notice" role="alert"><p>{signOutNotice.message}</p>{signOutNotice.retryable && onRetrySignOut ? <button className="button button-secondary" type="button" onClick={onRetrySignOut}>Retry sign out</button> : null}</section> : null}
-        {!signOutNotice && onContinueInvitation ? <section className="invite-continuation" role="status"><p>Return to the invitation to create a new account or confirm access with an existing invited account.</p><button className="button button-secondary" type="button" onClick={onContinueInvitation}>Continue invitation</button></section> : null}
+        {!signOutNotice && accountOperationPending ? <p role="status">Finishing the current account action before another account can be used.</p> : null}
+        {!signOutNotice && onContinueInvitation ? <section className="invite-continuation" role="status"><p>Return to the invitation to create a new account or confirm access with an existing invited account.</p><button className="button button-secondary" type="button" onClick={onContinueInvitation} disabled={pending || accountOperationPending}>Continue invitation</button></section> : null}
         <form onSubmit={submit} noValidate>
           <label htmlFor="login-email">Email address</label>
-          <input id="login-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required disabled={Boolean(signOutNotice)} />
+          <input id="login-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required disabled={Boolean(signOutNotice) || accountOperationPending} />
           <label htmlFor="login-password">Password</label>
-          <input id="login-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required disabled={Boolean(signOutNotice)} />
+          <input id="login-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required disabled={Boolean(signOutNotice) || accountOperationPending} />
           {error ? <p className="form-error" role="alert">{error}</p> : null}
-          <button className="button" type="submit" disabled={pending || Boolean(signOutNotice)}>{pending ? 'Signing in…' : 'Sign in'}</button>
+          <button className="button" type="submit" disabled={pending || Boolean(signOutNotice) || accountOperationPending}>{pending ? 'Signing in…' : 'Sign in'}</button>
         </form>
         <p className="auth-note">Synthetic demonstration accounts may be listed in the local setup instructions.</p>
       </section>

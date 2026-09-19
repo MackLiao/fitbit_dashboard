@@ -15,6 +15,26 @@ function json(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
+function streamedJson() {
+  let body!: ReadableStreamDefaultController<Uint8Array>
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { body = controller },
+  }), { headers: { 'Content-Type': 'application/json' } })
+  return {
+    response,
+    finish(payload: unknown) {
+      body.enqueue(new TextEncoder().encode(JSON.stringify(payload)))
+      body.close()
+    },
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -325,5 +345,81 @@ describe('App session routing', () => {
     expect(screen.queryByRole('button', { name: 'Accept invitation' })).not.toBeInTheDocument()
     expect(acceptInvitation).not.toHaveBeenCalled()
     await act(async () => { resolveLogout?.(new Response(null, { status: 204 })) })
+  })
+
+  it('does not restore a workspace from an invitation refresh body after sign-out begins', async () => {
+    window.history.replaceState({}, '', '/accept-invitation?token=streamed-refresh')
+    const oldUser = {
+      id: 'old-user', email: 'old@example.test', participant_id: null, csrf_token: 'old-csrf',
+      roles: [{ role: 'researcher', study_id: 'study', study_code: 'DEMO' }],
+    }
+    const refresh = streamedJson()
+    const bodyRead = vi.spyOn(refresh.response, 'json')
+    const logout = deferred<Response>()
+    let meReads = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) {
+        meReads += 1
+        return Promise.resolve(meReads === 1 ? json(oldUser) : refresh.response)
+      }
+      if (target.endsWith('/api/invitations/accept')) return Promise.resolve(json({
+        account_created: false, requires_login: false, email: oldUser.email, enrollment_id: null, participant_code: null, csrf_token: null,
+      }))
+      if (target.endsWith('/api/auth/logout')) return logout.promise
+      return Promise.resolve(json([]))
+    }))
+
+    render(<App />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Accept invitation' }))
+    await waitFor(() => expect(bodyRead).toHaveBeenCalledOnce())
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Confirming sign-out')
+
+    await act(async () => { refresh.finish(oldUser) })
+    expect(screen.queryByRole('navigation', { name: 'Research workspace' })).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Confirming sign-out')
+    await act(async () => { logout.resolve(new Response(null, { status: 204 })) })
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeVisible()
+    expect(screen.queryByRole('navigation', { name: 'Research workspace' })).not.toBeInTheDocument()
+  })
+
+  it('serializes pending sign-in and invitation acceptance across history navigation', async () => {
+    window.history.replaceState({}, '', '/accept-invitation?token=serialized-invitation')
+    const oldUser = {
+      id: 'old-user', email: 'old@example.test', participant_id: null, csrf_token: 'old-csrf',
+      roles: [{ role: 'admin', study_id: null, study_code: null }],
+    }
+    const login = deferred<Response>()
+    const acceptInvitation = vi.fn(() => deferred<Response>().promise)
+    const loginCall = vi.fn(() => login.promise)
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.endsWith('/api/runtime')) return Promise.resolve(json(runtime))
+      if (target.endsWith('/api/auth/me')) return Promise.resolve(json(oldUser))
+      if (target.endsWith('/api/auth/logout')) return Promise.resolve(new Response(null, { status: 204 }))
+      if (target.endsWith('/api/auth/login')) return loginCall()
+      if (target.endsWith('/api/invitations/accept')) return acceptInvitation()
+      return Promise.resolve(json([]))
+    }))
+
+    render(<App />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Sign out to use another account' }))
+    await screen.findByRole('button', { name: 'Continue invitation' })
+    await user.type(screen.getByLabelText('Email address'), 'other@example.test')
+    await user.type(screen.getByLabelText('Password'), 'other-account-password')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(loginCall).toHaveBeenCalledOnce()
+    await act(async () => {
+      window.history.replaceState({}, '', '/accept-invitation')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    const accept = await screen.findByRole('button', { name: 'Accept invitation' })
+    expect(accept).toBeDisabled()
+    await user.click(accept)
+    expect(acceptInvitation).not.toHaveBeenCalled()
   })
 })

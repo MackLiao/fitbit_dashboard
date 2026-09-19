@@ -10,6 +10,7 @@ export function InvitationPage({
   onAccept,
   onSignIn,
   onSignOut,
+  accountOperationPending = false,
   embedded = false,
 }: {
   token: string | null
@@ -17,6 +18,7 @@ export function InvitationPage({
   onAccept: (password?: string) => Promise<InvitationAcceptance>
   onSignIn: () => void
   onSignOut?: () => void
+  accountOperationPending?: boolean
   embedded?: boolean
 }) {
   const [password, setPassword] = useState('')
@@ -57,9 +59,10 @@ export function InvitationPage({
             <p>{signedIn ? 'Accept this invitation with the account currently signed in. If it is not the invited account, sign out before continuing.' : 'For an existing invited account, enter its current password to accept this link, then sign in. For a new account, choose a password of at least 12 characters.'}</p>
             <form onSubmit={submit} noValidate>
               <label htmlFor="invite-password">Password <span className="optional-label">{signedIn ? '(not needed while signed in)' : '(current password or new password)'}</span></label>
-              <input id="invite-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+              <input id="invite-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={accountOperationPending} />
               {error ? <p className="form-error" role="alert">{error}</p> : null}
-              <button className="button" type="submit" disabled={pending}>{pending ? 'Accepting…' : 'Accept invitation'}</button>
+              {accountOperationPending ? <p role="status">Finishing the current account action before accepting this invitation.</p> : null}
+              <button className="button" type="submit" disabled={pending || accountOperationPending}>{pending ? 'Accepting…' : 'Accept invitation'}</button>
               {signedIn && onSignOut ? <button className="text-button" type="button" onClick={onSignOut}>Sign out to use another account</button> : null}
             </form>
           </>

@@ -14,6 +14,7 @@ type ClientOptions = {
 }
 
 type ValidationIssue = { loc?: unknown; msg?: unknown }
+type ResponseSnapshot = { response: Response; requestToken: string | null; requestGeneration: number }
 
 export class ApiError extends Error {
   readonly status: number
@@ -119,13 +120,15 @@ export class ApiClient {
     body: FormData,
     options?: ApiRequestOptions,
   ): Promise<{ data: T; status: number }> {
-    const response = await this.fetchResponse(path, { method: 'POST', formData: body, ...options })
-    return { data: (await readPayload(response)) as T, status: response.status }
+    const snapshot = await this.fetchResponse(path, { method: 'POST', formData: body, ...options })
+    return { data: (await this.readCurrentPayload(snapshot)) as T, status: snapshot.response.status }
   }
 
   async download(path: string, query?: Query, options?: ApiRequestOptions): Promise<Blob> {
-    const response = await this.fetchResponse(path, { method: 'GET', query, ...options })
-    return response.blob()
+    const snapshot = await this.fetchResponse(path, { method: 'GET', query, ...options })
+    const blob = await snapshot.response.blob()
+    this.assertCurrentSession(snapshot.requestToken, snapshot.requestGeneration)
+    return blob
   }
 
   private async request<T>(
@@ -137,9 +140,21 @@ export class ApiClient {
       formData?: FormData
     },
   ): Promise<T> {
-    const response = await this.fetchResponse(path, options)
-    if (response.status === 204) return undefined as T
-    return (await readPayload(response)) as T
+    const snapshot = await this.fetchResponse(path, options)
+    if (snapshot.response.status === 204) return undefined as T
+    return (await this.readCurrentPayload(snapshot)) as T
+  }
+
+  private async readCurrentPayload(snapshot: ResponseSnapshot): Promise<unknown> {
+    const payload = await readPayload(snapshot.response)
+    this.assertCurrentSession(snapshot.requestToken, snapshot.requestGeneration)
+    return payload
+  }
+
+  private assertCurrentSession(requestToken: string | null, requestGeneration: number): void {
+    if (requestToken && requestGeneration !== this.sessionGeneration) {
+      throw new ApiError(401, 'Your session has ended. Sign in again.')
+    }
   }
 
   private async fetchResponse(
@@ -150,7 +165,7 @@ export class ApiClient {
       body?: unknown
       formData?: FormData
     },
-  ): Promise<Response> {
+  ): Promise<ResponseSnapshot> {
     const unsafe = options.method !== 'GET'
     const requestToken = this.token
     const requestGeneration = this.sessionGeneration
@@ -180,10 +195,8 @@ export class ApiClient {
     // data or an export blob to a page whose authenticated session changed
     // while the request was in flight.
     if (response.ok) {
-      if (requestToken && requestGeneration !== this.sessionGeneration) {
-        throw new ApiError(401, 'Your session has ended. Sign in again.')
-      }
-      return response
+      this.assertCurrentSession(requestToken, requestGeneration)
+      return { response, requestToken, requestGeneration }
     }
 
     const payload = await readPayload(response)
