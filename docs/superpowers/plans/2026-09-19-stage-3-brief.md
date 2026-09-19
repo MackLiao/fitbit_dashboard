@@ -152,6 +152,8 @@ query, a bounded intraday query, and representative daily/detail exports. Report
 runtime/database versions, selected participant count, date ranges, actual
 summary/raw/session/stage counts, output sizes, timings, and cold versus warm
 conditions. Make the benchmark reproducible and its input counts checkable.
+Describe a first run in a new process accurately; it does not establish an
+uncached disk or database baseline. Do not flush host-wide caches for this test.
 
 This workload does not establish capacity for continuous second-resolution HR
 across 100 participants for three years. Preserve that distinction in reports.
