@@ -27,7 +27,7 @@
 
 1. Write meaningful failing integration tests on isolated PostgreSQL: invitation accept is single-use and time limited; valid login establishes a hashed session; wrong credentials denied; logout revokes; expired/inactive sessions denied; unsafe requests require CSRF and accepted origin. Test patient ownership, researcher study scope and withdrawal, and admin not receiving measurements implicitly.
 2. Implement schema and migration: users, sessions, invitations, studies, memberships, participants, enrollments/versioned consent, audits; data/jobs models can be added in stage 2. Include DB constraints and transactional invite consumption. Seed initial demo accounts only through explicit CLI.
-3. Implement `/api/health`, `/api/auth/{login,logout,me}`, `/api/invitations/accept`, `/api/admin/{studies,users,invitations,memberships}`, patient participation/share APIs, safe audit listing. Invitations return local UI acceptance URL/token once; stored hashed, never audit plaintext. Manage memberships/active status and prevent unauthorized scope expansion.
+3. Implement `/api/health`, `/api/auth/{login,logout,me}`, `/api/invitations/accept`, `/api/admin/{studies,users,invitations,memberships}`, patient participation/share APIs, safe audit listing. Invitations return local UI acceptance URL/token once; stored hashed, never audit plaintext. Admins can revoke pending invitations; revoked links cannot be accepted. Manage memberships/active status and prevent unauthorized scope expansion. Session responses advertise patient workspace capability whenever a participant account exists, including after study withdrawal for own-data access. The overnight consent flow has explicit demonstration metadata and a server-known version, enabled only in nonproduction demo mode; real consent integration remains a launch gate.
 4. Supply tests with real DB fixture driven by `TEST_DATABASE_URL`; refuse destructive tests against ordinary app DB. Native setup commands create database/schema intentionally. OpenAPI documents request/response shapes.
 5. Run tests and self-review, commit. Astra spec review, fixes, then Astra quality review and fixes before next stage.
 
@@ -66,17 +66,18 @@
 
 ## Stage 5 — operations, integration acceptance, and handoff
 
-**Files:** `scripts/{dev,stop,test,bootstrap,backup,restore}.*`, `deploy/{compose.yaml,Dockerfile.api,Dockerfile.web,Caddyfile}`, `docs/{OPERATIONS,SECURITY,VALIDATION,HANDOFF}.md`, `.env.example`, README, Playwright e2e.
+**Files:** `scripts/{dev,stop,test,bootstrap,backup,restore}.*`, `deploy/{compose.yaml,Dockerfile.api,Dockerfile.web,Caddyfile}`, `docs/{OPERATIONS,SECURITY,VALIDATION,HANDOFF}.md`, `.env.example`, README, integration acceptance tests and browser walkthrough evidence.
 
 1. Repeatable native launcher with separate API/worker/web and isolated local PostgreSQL. No unrelated service modifications. Explicit local mock mode, demo seed, and process logs/PIDs in ignored private directory. Scripts safely quote space-containing paths and fail helpfully on dependencies.
 2. Container lab package: web/reverse proxy, API, worker, PostgreSQL, private volumes, migrations/bootstrap, health checks, no public DB, non-root application containers, configurable public origin/TLS. Live launch disabled until required configuration; no demo production seed. No actual remote deployment.
 3. Document backup + restore of DB and private files together, test a local snapshot restore into separate database/storage, operational user creation/invitations, key rotation/config, resource sizing uncertainty, Google setup and consent/retention gates. Avoid medical or compliance certification claims.
-4. Integration tests exercise patient sample upload → worker → researcher query/chart → CSV manifest download, disconnect/withdrawal access denial, admin invitation → account accept; browser QA at desktop and phone width, keyboard/error states. Capture screenshots for handoff. Run backend tests, frontend build/tests and e2e against actual services.
+4. Integration tests exercise patient sample upload → worker → researcher query → CSV manifest download, disconnect/withdrawal access denial, admin invitation → account accept. Use the available in-app browser for real chart/workflow QA at desktop and phone width, keyboard/error states; document this as a browser walkthrough rather than claiming an unrun standalone browser test suite. Capture screenshots for handoff. Run backend tests, frontend build/tests and acceptance against actual services.
 5. Final Astra integrated review, fix material findings, rerun affected checks. Record measured results and all unverified items. Leave runnable application and concise README with demo credentials and commands. Make a local final commit, integrate finished branch into project root safely, preserve worktree unless cleanup is safe. No push or publication.
 
 ## Progress
 
-- [ ] Stage 1 implementation / spec / quality
+- [x] Stage 1 implementation (a6f089a; 12 PostgreSQL tests; whole-backend Ruff and format pass)
+- [ ] Stage 1 spec / quality reviews
 - [ ] Stage 2 implementation / spec / quality
 - [ ] Stage 3 implementation / spec / quality
 - [ ] Stage 4 implementation / spec / quality
