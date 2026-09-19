@@ -18,7 +18,15 @@ from pydantic import (
 )
 
 from app.config import DEMO_CONSENT_DOCUMENT_VERSION
-from app.models import ConsentStatus, EnrollmentStatus, MembershipRole
+from app.models import (
+    ConsentStatus,
+    EnrollmentStatus,
+    JobKind,
+    JobStatus,
+    MembershipRole,
+    SourceConnectionStatus,
+    SourceProvider,
+)
 
 
 def _validate_email(value: object) -> str:
@@ -44,6 +52,15 @@ class APIModel(BaseModel):
 class HealthResponse(APIModel):
     status: str
     service: str
+
+
+class RuntimeConfigResponse(APIModel):
+    """Safe public capability flags, intentionally excluding environment secrets."""
+
+    demo_mode: bool
+    mock_provider_available: bool
+    live_google_available: bool
+    synthetic_archive_import_available: bool
 
 
 class LoginRequest(APIModel):
@@ -218,3 +235,39 @@ class AuditEventResponse(APIModel):
     target_type: str
     target_id: uuid.UUID | None
     created_at: datetime
+
+
+class JobReceipt(APIModel):
+    id: uuid.UUID
+    kind: JobKind
+    status: JobStatus
+    attempt_count: int
+    max_attempts: int
+    created_at: datetime
+    completed_at: datetime | None
+    failure_code: str | None
+    failure_detail: str | None
+    result_counts: dict[str, int]
+
+
+class SourceStatusResponse(APIModel):
+    id: uuid.UUID
+    provider: SourceProvider
+    is_mock: bool
+    status: SourceConnectionStatus
+    next_sync_at: datetime | None
+    last_synced_at: datetime | None
+    last_error_code: str | None
+    disconnected_at: datetime | None
+
+
+class SourceConnectResponse(APIModel):
+    source: SourceStatusResponse
+    job: JobReceipt
+
+
+class ProviderAvailabilityResponse(APIModel):
+    demo_mode: bool
+    mock_available: bool
+    live_google_available: bool
+    synthetic_notice: str

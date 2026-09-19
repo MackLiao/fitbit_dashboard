@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+
+from app.jobs import ClaimLostError, claim_next_job, complete_claim, create_import_job, fail_claim
+from app.models import (
+    ContributionKind,
+    JobStatus,
+    RawContribution,
+)
+
+from .conftest import create_participant, create_study, create_user
+
+
+def _raw_contribution(session, participant_id, *, digest: str) -> RawContribution:
+    contribution = RawContribution(
+        participant_id=participant_id,
+        kind=ContributionKind.UPLOAD,
+        content_digest=digest,
+        relative_path=f"raw/{digest}.zip",
+        source_label="fixture",
+        parser_version="fitbit-research-export/v1",
+    )
+    session.add(contribution)
+    session.flush()
+    return contribution
+
+
+def test_expired_lease_is_reclaimed_and_stale_claimant_cannot_complete(app) -> None:
+    with app.state.session_factory() as session:
+        study = create_study(session, "LEASE")
+        patient = create_user(session, "lease-patient@example.test")
+        participant, _ = create_participant(session, patient, study, code="P-LEASE")
+        raw = _raw_contribution(session, participant.id, digest="a" * 64)
+        job = create_import_job(session, participant.id, raw, requested_by_user_id=patient.id)
+        job_id = job.id
+        session.commit()
+
+    now = datetime.now(UTC)
+    with app.state.session_factory() as session:
+        first = claim_next_job(session, now=now, lease_seconds=30)
+        assert first is not None
+        assert first.job_id == job_id
+        session.commit()
+
+    with app.state.session_factory() as session:
+        reclaimed = claim_next_job(session, now=now + timedelta(seconds=31), lease_seconds=30)
+        assert reclaimed is not None
+        assert reclaimed.job_id == job_id
+        assert reclaimed.claim_token != first.claim_token
+        job = session.get(type(first.job), job_id)
+        assert job is not None
+        assert job.attempt_count == 2
+        session.commit()
+
+    with app.state.session_factory() as session:
+        with pytest.raises(ClaimLostError):
+            complete_claim(session, first, now=now + timedelta(seconds=32))
+        complete_claim(session, reclaimed, now=now + timedelta(seconds=32))
+        session.commit()
+
+    with app.state.session_factory() as session:
+        job = session.scalar(select(type(first.job)).where(type(first.job).id == job_id))
+        assert job is not None
+        assert job.status == JobStatus.SUCCEEDED
+
+
+def test_transient_failure_retries_with_a_bounded_backoff_then_becomes_final(app) -> None:
+    with app.state.session_factory() as session:
+        study = create_study(session, "RETRY")
+        patient = create_user(session, "retry-patient@example.test")
+        participant, _ = create_participant(session, patient, study, code="P-RETRY")
+        raw = _raw_contribution(session, participant.id, digest="b" * 64)
+        job = create_import_job(
+            session,
+            participant.id,
+            raw,
+            requested_by_user_id=patient.id,
+            max_attempts=2,
+        )
+        job_id = job.id
+        session.commit()
+
+    now = datetime.now(UTC)
+    with app.state.session_factory() as session:
+        first = claim_next_job(session, now=now)
+        assert first is not None
+        fail_claim(session, first, code="provider_timeout", transient=True, now=now)
+        session.commit()
+
+    with app.state.session_factory() as session:
+        waiting = session.get(type(first.job), job_id)
+        assert waiting is not None
+        assert waiting.status == JobStatus.QUEUED
+        assert waiting.next_run_at > now
+        later = claim_next_job(session, now=waiting.next_run_at)
+        assert later is not None
+        fail_claim(
+            session,
+            later,
+            code="provider_timeout",
+            transient=True,
+            now=waiting.next_run_at,
+        )
+        session.commit()
+
+    with app.state.session_factory() as session:
+        final = session.get(type(first.job), job_id)
+        assert final is not None
+        assert final.status == JobStatus.FAILED
+        assert final.failure_code == "provider_timeout"
+
+
+def test_long_lived_session_refreshes_claim_before_allowing_completion(app) -> None:
+    with app.state.session_factory() as session:
+        study = create_study(session, "STALE-CLAIM")
+        patient = create_user(session, "stale-claim@example.test")
+        participant, _ = create_participant(session, patient, study, code="P-STALE-CLAIM")
+        raw = _raw_contribution(session, participant.id, digest="c" * 64)
+        job = create_import_job(session, participant.id, raw, requested_by_user_id=patient.id)
+        job_id = job.id
+        session.commit()
+
+    now = datetime.now(UTC)
+    with app.state.session_factory() as long_lived:
+        first = claim_next_job(long_lived, now=now, lease_seconds=10)
+        assert first is not None
+        long_lived.commit()
+
+        with app.state.session_factory() as replacement_session:
+            replacement = claim_next_job(
+                replacement_session, now=now + timedelta(seconds=11), lease_seconds=10
+            )
+            assert replacement is not None and replacement.job_id == job_id
+            replacement_session.commit()
+
+        with pytest.raises(ClaimLostError):
+            complete_claim(long_lived, first, now=now + timedelta(seconds=12))
+        long_lived.rollback()

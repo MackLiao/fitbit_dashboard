@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
 from app.config import DEMO_CONSENT_DOCUMENT_VERSION, Settings, get_settings
 from app.db import create_database_engine, create_session_factory
+from app.ingestion import build_sample_archive
 from app.models import (
     ConsentRecord,
     ConsentStatus,
@@ -22,6 +24,7 @@ from app.models import (
     User,
 )
 from app.security import hash_password, normalize_email, record_audit
+from app.worker import run_worker_drain, run_worker_loop, run_worker_once
 
 DEMO_PASSWORD = "fieldwork-demo-only"
 DEMO_USERS = {
@@ -155,6 +158,17 @@ def bootstrap_demo(settings: Settings, *, password: str = DEMO_PASSWORD) -> None
         engine.dispose()
 
 
+def generate_sample_archive(settings: Settings, *, output: Path, seed: str = "sample") -> None:
+    """Write the documented synthetic fixture only when an operator enabled demo mode."""
+
+    if settings.app_env == "production" or not settings.demo_mode:
+        raise ValueError(
+            "DEMO_MODE=true in a non-production environment is required for sample generation."
+        )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(build_sample_archive(seed=seed))
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Fieldwork local administration commands")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -165,6 +179,27 @@ def _parser() -> argparse.ArgumentParser:
         "demo-bootstrap", help="Create synthetic demonstration accounts and one study"
     )
     demo.add_argument("--password", default=DEMO_PASSWORD)
+    worker = commands.add_parser("worker", help="Run the separate durable ingestion worker")
+    worker_commands = worker.add_subparsers(dest="worker_command", required=True)
+    worker_once = worker_commands.add_parser("once", help="Claim and process at most one due job")
+    worker_once.add_argument(
+        "--no-schedule-sources",
+        action="store_false",
+        dest="schedule_sources",
+        help="Do not queue due mock sources before claiming a job.",
+    )
+    worker_drain = worker_commands.add_parser(
+        "drain", help="Process due jobs until the queue is empty"
+    )
+    worker_drain.add_argument("--max-jobs", type=int, default=None)
+    worker_loop = worker_commands.add_parser("loop", help="Poll for due jobs until interrupted")
+    worker_loop.add_argument("--poll-seconds", type=float, default=5.0)
+    sample = commands.add_parser(
+        "generate-sample-archive",
+        help="Write the documented synthetic ZIP fixture in explicit demo mode",
+    )
+    sample.add_argument("--output", type=Path, required=True)
+    sample.add_argument("--seed", default="sample")
     return parser
 
 
@@ -177,6 +212,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.command == "demo-bootstrap":
         bootstrap_demo(settings, password=args.password)
         print("Synthetic demo bootstrap completed. No production data or credentials were created.")
+    elif args.command == "generate-sample-archive":
+        generate_sample_archive(settings, output=args.output, seed=args.seed)
+        print(f"Synthetic sample archive written to {args.output}.")
+    elif args.command == "worker":
+        if args.worker_command == "once":
+            result = run_worker_once(settings, schedule_sources=args.schedule_sources)
+            if result is None:
+                print("No due worker job.")
+            else:
+                status_value = (
+                    result.status.value if result.status is not None else result.failure_code
+                )
+                print(f"Worker processed one job: {status_value}.")
+        elif args.worker_command == "drain":
+            if args.max_jobs is not None and args.max_jobs < 1:
+                raise ValueError("--max-jobs must be positive when supplied")
+            processed = run_worker_drain(settings, max_jobs=args.max_jobs)
+            print(f"Worker processed {processed} job(s).")
+        elif args.worker_command == "loop":
+            if args.poll_seconds <= 0:
+                raise ValueError("--poll-seconds must be positive")
+            run_worker_loop(settings, poll_seconds=args.poll_seconds)
     return 0
 
 

@@ -37,9 +37,11 @@ cd "$REPO_ROOT/backend"
 /opt/homebrew/bin/uv run --frozen uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The API health check is available at `http://127.0.0.1:8000/api/health`. The
-browser origin is `http://127.0.0.1:5173`; cross-origin credentialed requests
-are accepted only from explicitly configured origins.
+The API health check is available at `http://127.0.0.1:8000/api/health`, and
+safe pre-login demo/provider capability flags are at
+`http://127.0.0.1:8000/api/runtime`. The browser origin is
+`http://127.0.0.1:5173`; cross-origin credentialed requests are accepted only
+from explicitly configured origins.
 
 ## Database tests
 
@@ -99,16 +101,52 @@ production. When enabled, it records only `demo-nonproduction-v1`; the record
 is explicitly nonproduction and is not a claim of study approval, participant
 consent, or ethics review.
 
+## Ingestion worker and synthetic fixture
+
+The API never starts a scheduler. Run the durable worker explicitly in a
+separate local process after migrations:
+
+```sh
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT/backend"
+/opt/homebrew/bin/uv run --frozen fieldwork worker once
+/opt/homebrew/bin/uv run --frozen fieldwork worker drain --max-jobs 20
+/opt/homebrew/bin/uv run --frozen fieldwork worker loop --poll-seconds 5
+```
+
+In explicit non-production demo mode, a patient can download/upload the
+documented synthetic ZIP and connect a visibly mock source. The worker uses the
+same archive parsing, authorization, normalization, and atomic publication path
+for both. Generate a deterministic local sample with:
+
+```sh
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT/backend"
+DEMO_MODE=true /opt/homebrew/bin/uv run --frozen fieldwork generate-sample-archive \
+  --output /tmp/fieldwork-sample.zip --seed lab-demo
+```
+
+See [the exact synthetic archive and normalization contract](docs/data-contract.md).
+Private raw archives, normalized Parquet, and future export artifacts are stored
+below `PRIVATE_STORAGE_ROOT` (default `.local/private-data`) using generated
+relative database paths. Keep that root out of version control and ordinary
+shared folders.
+
 ## Current scope
 
-Stage 1 implements the API contracts under `/api/health`, `/api/auth`,
-`/api/invitations`, `/api/admin`, and `/api/patient`. Sessions use opaque
-cookies with hashed server-side tokens, and patient data authorization is
-defined for later data routes: a patient owns their records; a researcher needs
-an active membership in the requested active study plus an eligible, actively
-sharing enrollment with current granted consent; an administrator role alone is
-not a health-data grant.
+The backend now provides invitation-only accounts and study-scoped consent,
+patient-owned synthetic contribution upload/source controls, durable job
+receipts, private raw/Parquet storage, immutable current dataset and daily
+summary revisions, canonical sleep-session revisions, and an explicit worker
+CLI. Sessions use opaque cookies with hashed server-side tokens. A patient owns
+their records; a researcher needs an active membership in the requested active
+study plus an eligible, actively sharing enrollment with current granted
+consent; an administrator role alone is not a health-data grant. Collection can
+continue when any qualifying active study enrollment remains; disconnecting a
+source stops that source.
 
-The React UI, Fitbit/provider integration, durable worker, data ingestion,
-Parquet storage, research views, and exports are later stages. No live
-credentials or real participant health data belong in this workspace.
+The React UI, research-query API, reproducible export API, three-year demo
+history seed, real Google OAuth/account linking, and Google Takeout support are
+later stages. The current Google Health mapper is a disabled schema/pagination
+boundary only; no live credentials or real participant health data belong in
+this workspace.

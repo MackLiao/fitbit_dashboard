@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+
+from app.jobs import claim_next_job
+from app.models import IngestionJob, JobAttempt, JobStatus, SourceConnection, SourceConnectionStatus
+
+from .conftest import create_participant, create_study, create_user, login
+
+
+def test_runtime_config_exposes_only_safe_demo_and_provider_capabilities(
+    client, demo_client
+) -> None:
+    non_demo = client.get("/api/runtime")
+    assert non_demo.status_code == 200
+    assert non_demo.json() == {
+        "demo_mode": False,
+        "mock_provider_available": False,
+        "live_google_available": False,
+        "synthetic_archive_import_available": False,
+    }
+
+    demo = demo_client.get("/api/runtime")
+    assert demo.status_code == 200
+    assert demo.json() == {
+        "demo_mode": True,
+        "mock_provider_available": True,
+        "live_google_available": False,
+        "synthetic_archive_import_available": True,
+    }
+
+
+def test_demo_patient_can_download_and_queue_a_supported_archive_idempotently(
+    demo_app, demo_client, tmp_path
+) -> None:
+    demo_app.state.settings.private_storage_root = tmp_path
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "UPLOAD")
+        user = create_user(session, "upload@example.test")
+        participant, _ = create_participant(session, user, study, code="P-UPLOAD")
+        session.commit()
+
+    headers = login(demo_client, "upload@example.test")
+    sample = demo_client.get("/api/patient/contributions/sample")
+    assert sample.status_code == 200
+    assert sample.headers["content-type"].startswith("application/zip")
+
+    first = demo_client.post(
+        "/api/patient/contributions/upload",
+        headers=headers,
+        files={"file": ("fieldwork-sample.zip", sample.content, "application/zip")},
+    )
+    assert first.status_code == 202, first.text
+    assert first.json()["status"] == "queued"
+
+    duplicate = demo_client.post(
+        "/api/patient/contributions/upload",
+        headers=headers,
+        files={"file": ("duplicate.zip", sample.content, "application/zip")},
+    )
+    assert duplicate.status_code == 200, duplicate.text
+    assert duplicate.json()["id"] == first.json()["id"]
+
+    listed = demo_client.get("/api/patient/contributions")
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()] == [first.json()["id"]]
+    assert "relative_path" not in listed.text
+    assert "source_key" not in listed.text
+
+
+def test_demo_mock_connection_is_visible_as_mock_and_disconnect_cancels_future_sync(
+    demo_app, demo_client, tmp_path
+) -> None:
+    demo_app.state.settings.private_storage_root = tmp_path
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "MOCK")
+        user = create_user(session, "mock@example.test")
+        participant, _ = create_participant(session, user, study, code="P-MOCK")
+        session.commit()
+
+    headers = login(demo_client, "mock@example.test")
+    status = demo_client.get("/api/patient/providers/status")
+    assert status.status_code == 200
+    assert status.json()["mock_available"] is True
+    assert status.json()["live_google_available"] is False
+
+    connected = demo_client.post("/api/patient/sources/mock/connect", headers=headers)
+    assert connected.status_code == 202, connected.text
+    source_id = connected.json()["source"]["id"]
+    job_id = connected.json()["job"]["id"]
+    assert connected.json()["source"]["is_mock"] is True
+
+    with demo_app.state.session_factory() as session:
+        claim = claim_next_job(session, now=datetime.now(UTC))
+        assert claim is not None and str(claim.job_id) == job_id
+        session.commit()
+
+    disconnected = demo_client.post(f"/api/patient/sources/{source_id}/disconnect", headers=headers)
+    assert disconnected.status_code == 200, disconnected.text
+    assert disconnected.json()["status"] == "disconnected"
+    manual = demo_client.post(f"/api/patient/sources/{source_id}/sync", headers=headers)
+    assert manual.status_code == 409
+
+    with demo_app.state.session_factory() as session:
+        source = session.get(SourceConnection, source_id)
+        job = session.get(IngestionJob, job_id)
+        attempt = session.scalar(select(JobAttempt).where(JobAttempt.job_id == job_id))
+        assert source is not None and source.status == SourceConnectionStatus.DISCONNECTED
+        assert job is not None and job.status == JobStatus.CANCELLED
+        assert (
+            attempt is not None and attempt.outcome == "cancelled" and attempt.ended_at is not None
+        )
+
+
+def test_upload_limit_is_rejected_before_an_oversized_multipart_request_is_accepted(
+    demo_app, demo_client, tmp_path
+) -> None:
+    demo_app.state.settings.private_storage_root = tmp_path
+    demo_app.state.settings.upload_max_bytes = 1_024
+    with demo_app.state.session_factory() as session:
+        study = create_study(session, "LIMIT")
+        user = create_user(session, "limit@example.test")
+        create_participant(session, user, study, code="P-LIMIT")
+        session.commit()
+
+    headers = login(demo_client, "limit@example.test")
+    response = demo_client.post(
+        "/api/patient/contributions/upload",
+        headers=headers,
+        files={"file": ("oversized.zip", b"x" * 4_096, "application/zip")},
+    )
+    assert response.status_code == 413

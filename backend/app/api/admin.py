@@ -10,8 +10,21 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 
 from app.api.dependencies import AuthContext, require_admin_read, require_admin_write
+from app.api.job_receipts import job_receipt
 from app.db import DatabaseSession
-from app.models import AuditEvent, Invitation, Membership, MembershipRole, Study, User
+from app.jobs import requeue_job_for_admin
+from app.models import (
+    AuditEvent,
+    IngestionJob,
+    Invitation,
+    Membership,
+    MembershipRole,
+    SourceConnection,
+    SourceConnectionStatus,
+    Study,
+    User,
+)
+from app.publication import PublicationAuthorizationError, assert_collection_authorized
 from app.schemas import (
     AdminUserResponse,
     AdminUserUpdateRequest,
@@ -19,6 +32,7 @@ from app.schemas import (
     CreatedInvitationResponse,
     InvitationCreateRequest,
     InvitationResponse,
+    JobReceipt,
     MembershipCreateRequest,
     MembershipResponse,
     MembershipUpdateRequest,
@@ -33,6 +47,65 @@ router = APIRouter(prefix="/api/admin", tags=["administration"])
 
 def _not_found(kind: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{kind} was not found.")
+
+
+@router.get("/jobs", response_model=list[JobReceipt])
+def list_jobs(
+    db: DatabaseSession, _: AuthContext = Depends(require_admin_read)
+) -> list[JobReceipt]:
+    """List safe queue receipts without participant, storage, or source-account metadata."""
+
+    jobs = db.scalars(select(IngestionJob).order_by(IngestionJob.created_at.desc()))
+    return [job_receipt(job) for job in jobs]
+
+
+@router.post(
+    "/jobs/{job_id}/retry", response_model=JobReceipt, status_code=status.HTTP_202_ACCEPTED
+)
+def retry_job(
+    job_id: uuid.UUID,
+    db: DatabaseSession,
+    auth: AuthContext = Depends(require_admin_write),
+) -> JobReceipt:
+    """Requeue a final job only while collection remains live for its owner."""
+
+    job = db.scalar(
+        select(IngestionJob)
+        .execution_options(populate_existing=True)
+        .where(IngestionJob.id == job_id)
+        .with_for_update()
+    )
+    if job is None:
+        raise _not_found("Job")
+    try:
+        assert_collection_authorized(db, job.participant_id)
+    except PublicationAuthorizationError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    if job.source_connection_id is not None:
+        source = db.scalar(
+            select(SourceConnection)
+            .execution_options(populate_existing=True)
+            .where(SourceConnection.id == job.source_connection_id)
+            .with_for_update()
+        )
+        if source is None or source.status != SourceConnectionStatus.ACTIVE:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The source connection is disconnected.",
+            )
+    try:
+        requeue_job_for_admin(db, job)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    record_audit(
+        db,
+        event_type="job.retried",
+        target_type="ingestion_job",
+        target_id=job.id,
+        actor_user_id=auth.user.id,
+        details={"kind": job.kind.value},
+    )
+    return job_receipt(job)
 
 
 @router.get("/studies", response_model=list[StudyResponse])

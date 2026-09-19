@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -30,6 +31,15 @@ class Settings(BaseSettings):
     session_lifetime_minutes: int = Field(default=720, ge=5, le=43_200)
     cookie_secure: bool | None = None
     demo_mode: bool = False
+    private_storage_root: Path = Path(".local/private-data")
+    upload_max_bytes: int = Field(
+        default=16 * 1024 * 1024,
+        ge=1_024,
+        le=16 * 1024 * 1024,
+    )
+    mock_sync_interval_minutes: int = Field(default=1_440, ge=5, le=43_200)
+    google_health_enabled: bool = False
+    google_health_base_url: str = "https://health.googleapis.com/v4"
 
     @model_validator(mode="after")
     def validate_security(self) -> Settings:
@@ -52,6 +62,11 @@ class Settings(BaseSettings):
                 raise ValueError("production allowed_origins must use HTTPS.")
             if self.database_url == "postgresql+psycopg://fieldwork@127.0.0.1:5432/fieldwork":
                 raise ValueError("production requires an explicit DATABASE_URL.")
+            if self.google_health_enabled:
+                raise ValueError(
+                    "Google Health OAuth transport is not wired in this build; "
+                    "production cannot enable it."
+                )
         return self
 
 
