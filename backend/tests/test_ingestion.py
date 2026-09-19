@@ -17,6 +17,7 @@ def _archive(
     heart_rate: list[dict] | None = None,
     sleep: list[dict] | None = None,
     names: dict[str, str] | None = None,
+    compression: int = zipfile.ZIP_DEFLATED,
 ) -> bytes:
     files = names or {
         "steps": "steps.ndjson",
@@ -35,7 +36,7 @@ def _archive(
         files["sleep"]: sleep or [],
     }
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(buffer, "w", compression=compression) as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
         for name, records in contents.items():
             archive.writestr(name, "\n".join(json.dumps(record) for record in records))
@@ -59,6 +60,16 @@ def _corrupt_central_directory_crc(payload: bytes, member_name: str) -> bytes:
             struct.pack_into("<I", archive, offset + 16, crc ^ 1)
             return bytes(archive)
         offset = name_start + name_length + extra_length + comment_length
+
+
+def _archive_with_manifest_bytes(manifest: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", manifest)
+        archive.writestr("steps.ndjson", "")
+        archive.writestr("heart-rate.ndjson", "")
+        archive.writestr("sleep.ndjson", "")
+    return buffer.getvalue()
 
 
 def _step(*, count: int = 0) -> dict:
@@ -221,9 +232,14 @@ def test_archive_parser_rejects_bool_count_and_unknown_format_without_echoing_pa
         parse_synthetic_archive(invalid.getvalue())
 
 
+@pytest.mark.parametrize("compression", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
 @pytest.mark.parametrize("member_name", ["manifest.json", "steps.ndjson"])
-def test_archive_parser_reports_a_corrupt_member_without_zip_internals(member_name: str) -> None:
-    corrupted = _corrupt_central_directory_crc(_archive(steps=[_step()]), member_name)
+def test_archive_parser_reports_a_corrupt_member_without_zip_internals(
+    member_name: str, compression: int
+) -> None:
+    corrupted = _corrupt_central_directory_crc(
+        _archive(steps=[_step()], compression=compression), member_name
+    )
 
     with pytest.raises(
         ArchiveFormatError, match=rf"{member_name}: archive member is corrupt or unreadable"
@@ -231,6 +247,21 @@ def test_archive_parser_reports_a_corrupt_member_without_zip_internals(member_na
         parse_synthetic_archive(corrupted)
 
     assert "crc" not in str(error.value).lower()
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_LZMA, zipfile.ZIP_BZIP2])
+def test_archive_parser_rejects_unsupported_member_compression(compression: int) -> None:
+    with pytest.raises(ArchiveFormatError, match="unsupported ZIP compression"):
+        parse_synthetic_archive(_archive(steps=[_step()], compression=compression))
+
+
+def test_archive_parser_reports_excessively_nested_json_as_a_format_error() -> None:
+    deeply_nested = b"[" * 2_000 + b"0" + b"]" * 2_000
+
+    with pytest.raises(
+        ArchiveFormatError, match="manifest.json: contains malformed or excessively nested JSON"
+    ):
+        parse_synthetic_archive(_archive_with_manifest_bytes(deeply_nested))
 
 
 def test_archive_parser_distinguishes_pending_sleep_from_absent_stage_data() -> None:

@@ -29,6 +29,7 @@ _FIXED_FILES = {
     "heart_rate": "heart-rate.ndjson",
     "sleep": "sleep.ndjson",
 }
+_SUPPORTED_ZIP_COMPRESSION = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _ZIP_MEMBER_READ_ERRORS = (
     EOFError,
     NotImplementedError,
@@ -71,8 +72,8 @@ def _json_loads(raw: bytes, *, member: str, line: int | None) -> Any:
                 ValueError(f"invalid JSON constant {constant}")
             ),
         )
-    except (TypeError, ValueError, json.JSONDecodeError) as error:
-        raise _error(member, line, "contains malformed JSON") from error
+    except (RecursionError, TypeError, ValueError, json.JSONDecodeError) as error:
+        raise _error(member, line, "contains malformed or excessively nested JSON") from error
 
 
 def _validate_member_name(name: str) -> None:
@@ -116,6 +117,11 @@ def _validate_zip(data: bytes, limits: ArchiveLimits) -> zipfile.ZipFile:
         if stat.S_ISLNK((info.external_attr >> 16) & 0o170000):
             archive.close()
             raise ArchiveFormatError("archive contains a symbolic-link member")
+        if info.compress_type not in _SUPPORTED_ZIP_COMPRESSION:
+            archive.close()
+            raise ArchiveFormatError(
+                "archive contains unsupported ZIP compression; use stored or deflated members"
+            )
         if info.filename in names:
             archive.close()
             raise ArchiveFormatError("archive contains duplicate member names")

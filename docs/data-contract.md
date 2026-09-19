@@ -24,6 +24,9 @@ heart-rate.ndjson
 sleep.ndjson
 ```
 
+Each member must use ZIP_STORED or ZIP_DEFLATED compression. LZMA, BZIP2, and
+other ZIP compression methods are rejected before any member is read.
+
 `manifest.json` is a UTF-8 JSON object with exactly these fields:
 
 ```json
@@ -106,7 +109,8 @@ expanded bytes, a 200:1 per-member expansion ratio, 64 KiB per line, and
 100,000 total records. It reads ZIP members directly and never extracts them.
 
 Absolute paths, backslashes, `.` or `..` components, duplicate names,
-directories, symbolic links, malformed JSON, unbounded numeric values,
+directories, symbolic links, unsupported ZIP compression, malformed or
+excessively nested JSON, unbounded numeric values,
 non-finite JSON constants, booleans where integers are required, and unknown
 fields are rejected. Offsets are bounded to ±18 hours. Step and sleep intervals
 must be positive and no longer than 36 hours. A receipt can retain a controlled
