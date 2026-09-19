@@ -33,6 +33,13 @@ isolated reproductions that failed, demonstrating gaps beyond the existing suite
 - A streamed oversized upload returned a generic parsing error instead of the
   controlled size-limit response.
 
+A further worker-level reproduction confirmed that an upload declaring the
+mock provider's source label and logical key could replace that provider's
+observation. Replacement identities need distinct server-assigned namespaces
+for uploads and connected sources. The main agent also reproduced changing ZIP
+timestamps in otherwise identical generated samples; fixed archive metadata is
+required for byte-level determinism.
+
 The main agent and reviewer also checked controlled Google fixtures against the
 official v4 reference. Corrections are needed for nested heart-rate offsets,
 Z-normalized timestamps with independent observed offsets, classic stage labels,
