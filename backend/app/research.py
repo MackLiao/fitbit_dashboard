@@ -584,6 +584,7 @@ def descriptive_comparison(
             func.count(DailySummaryRevision.value_decimal),
             func.sum(DailySummaryRevision.observed_count),
             func.count(DailySummaryRevision.observed_count),
+            func.array_agg(DailySummaryRevision.id),
         )
         .join(
             DailySummaryRevision,
@@ -596,8 +597,22 @@ def descriptive_comparison(
         )
         .group_by(CurrentDailySummary.participant_id, CurrentDailySummary.metric)
     )
-    summaries = {
-        (participant_id, metric): (
+    summaries: dict[tuple[uuid.UUID, MetricName], tuple[object, ...]] = {}
+    summary_revision_ids: dict[tuple[uuid.UUID, MetricName], tuple[uuid.UUID, ...]] = {}
+    for (
+        participant_id,
+        metric,
+        available_days,
+        integer_total,
+        decimal_daily_mean,
+        integer_value_days,
+        decimal_value_days,
+        session_count,
+        session_count_value_days,
+        selected_revision_ids,
+    ) in summary_rows:
+        key = (participant_id, metric)
+        summaries[key] = (
             available_days,
             integer_total,
             decimal_daily_mean,
@@ -606,24 +621,10 @@ def descriptive_comparison(
             session_count,
             session_count_value_days,
         )
-        for (
-            participant_id,
-            metric,
-            available_days,
-            integer_total,
-            decimal_daily_mean,
-            integer_value_days,
-            decimal_value_days,
-            session_count,
-            session_count_value_days,
-        ) in summary_rows
-    }
+        summary_revision_ids[key] = tuple(selected_revision_ids)
     lineage_by_summary = _comparison_lineage_metadata(
         db,
-        participant_ids=participant_ids,
-        start_date=start_date,
-        end_date=end_date,
-        metrics=selected_metrics,
+        summary_revision_ids=summary_revision_ids,
     )
     result: list[DescriptiveComparison] = []
     for participant in participants:
@@ -688,35 +689,23 @@ def descriptive_comparison(
 def _comparison_lineage_metadata(
     db: OrmSession,
     *,
-    participant_ids: tuple[uuid.UUID, ...],
-    start_date: date,
-    end_date: date,
-    metrics: tuple[MetricName, ...],
+    summary_revision_ids: dict[tuple[uuid.UUID, MetricName], tuple[uuid.UUID, ...]],
 ) -> dict[tuple[uuid.UUID, MetricName], tuple[tuple[str, ...], str]]:
-    """Resolve calculation inputs in bounded batches instead of per-person/day reads."""
+    """Resolve the exact immutable revisions selected with the comparison values.
 
-    statement = (
-        select(DailySummaryRevision)
-        .join(
-            CurrentDailySummary,
-            CurrentDailySummary.summary_revision_id == DailySummaryRevision.id,
-        )
-        .where(
-            CurrentDailySummary.participant_id.in_(participant_ids),
-            CurrentDailySummary.local_date.between(start_date, end_date),
-            CurrentDailySummary.metric.in_(metrics),
-        )
-        .order_by(
-            CurrentDailySummary.participant_id,
-            CurrentDailySummary.metric,
-            CurrentDailySummary.local_date,
-            DailySummaryRevision.id,
-        )
-        .execution_options(yield_per=COMPARISON_LINEAGE_BATCH_SIZE)
-    )
+    The aggregate statement captures both values and current revision IDs under
+    one PostgreSQL statement snapshot.  Later publication may move a current
+    pointer, but it cannot alter those immutable revisions or their lineage.
+    """
+
+    key_by_revision_id: dict[uuid.UUID, tuple[uuid.UUID, MetricName]] = {}
+    for key, revision_ids in summary_revision_ids.items():
+        for revision_id in revision_ids:
+            if revision_id in key_by_revision_id:
+                raise ResearchLimitError("A comparison selected one summary revision twice.")
+            key_by_revision_id[revision_id] = key
     provenance_by_key: dict[tuple[uuid.UUID, MetricName], set[str]] = {}
     statuses_by_key: dict[tuple[uuid.UUID, MetricName], set[str]] = {}
-    summaries: list[DailySummaryRevision] = []
 
     def add_batch(rows: list[DailySummaryRevision]) -> None:
         try:
@@ -729,18 +718,26 @@ def _comparison_lineage_metadata(
                 "The selected comparison has an invalid immutable input lineage."
             ) from error
         for row, lineage in zip(rows, metadata, strict=True):
-            key = (row.participant_id, row.metric)
+            key = key_by_revision_id.get(row.id)
+            if key is None or key != (row.participant_id, row.metric):
+                raise ResearchLimitError("The selected comparison revisions are inconsistent.")
             provenance_by_key.setdefault(key, set()).update(
                 str(entry["provenance"]) for entry in lineage.entries
             )
             statuses_by_key.setdefault(key, set()).add(lineage.synthetic_status)
 
-    for summary in db.scalars(statement):
-        summaries.append(summary)
-        if len(summaries) >= COMPARISON_LINEAGE_BATCH_SIZE:
-            add_batch(summaries)
-            summaries.clear()
-    if summaries:
+    revision_ids = tuple(key_by_revision_id)
+    for offset in range(0, len(revision_ids), COMPARISON_LINEAGE_BATCH_SIZE):
+        revision_id_batch = revision_ids[offset : offset + COMPARISON_LINEAGE_BATCH_SIZE]
+        summaries = list(
+            db.scalars(
+                select(DailySummaryRevision)
+                .execution_options(populate_existing=True)
+                .where(DailySummaryRevision.id.in_(revision_id_batch))
+            )
+        )
+        if len(summaries) != len(revision_id_batch):
+            raise ResearchLimitError("The selected comparison revisions are unavailable.")
         add_batch(summaries)
 
     result: dict[tuple[uuid.UUID, MetricName], tuple[tuple[str, ...], str]] = {}

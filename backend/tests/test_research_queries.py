@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 
+import app.research as research_module
 from app.access import AccessDenied
 from app.models import (
     CurrentSleepSession,
@@ -16,7 +17,7 @@ from app.models import (
     SleepStagesStatus,
     SleepType,
 )
-from app.publication import publish_demo_daily_summary
+from app.publication import publish_contribution, publish_demo_daily_summary
 from app.research import (
     available_date_range,
     available_raw_detail_dates,
@@ -30,8 +31,10 @@ from app.research import (
     metric_coverage,
     sleep_sessions,
 )
+from app.storage import PrivateStorage
 
 from .conftest import create_participant, create_study, create_user, grant_admin, grant_researcher
+from .test_publication import _claim, _contribution, _step
 
 
 def test_research_directory_requires_the_chosen_active_study_and_hides_identity_fields(app) -> None:
@@ -374,6 +377,123 @@ def test_descriptive_comparison_labels_daily_mean_weighting_without_clinical_cla
         assert sleep_rows[0].value_decimal == Decimal("420.0000")
         # A partial unknown session count must not be presented as a total.
         assert sleep_rows[0].session_count is None
+
+
+def test_comparison_retains_selected_revision_when_current_source_moves_dates(
+    app, tmp_path, monkeypatch
+) -> None:
+    """A later pointer removal cannot erase lineage for values already selected."""
+
+    storage = PrivateStorage(tmp_path)
+    original_day = date(2026, 5, 4)
+    moved_day = original_day + timedelta(days=1)
+    with app.state.session_factory() as db:
+        study = create_study(db, "COMPARISONMOVED")
+        researcher = create_user(db, "comparison-moved-researcher@example.test")
+        patient = create_user(db, "comparison-moved-patient@example.test")
+        grant_researcher(db, researcher, study)
+        participant, _ = create_participant(db, patient, study, code="P-COMPARISON-MOVED")
+        first_claim = _claim(db, participant.id, storage, "comparison-moved-first")
+        publish_contribution(
+            db,
+            storage,
+            first_claim,
+            _contribution(steps=(_step(original_day, revision=1, count=10),)),
+            provenance=ProvenanceKind.MOCK,
+        )
+        db.commit()
+
+    original = research_module._comparison_lineage_metadata
+
+    def move_source_after_values(*args, **kwargs):
+        with app.state.session_factory() as writer:
+            moved_claim = _claim(writer, participant.id, storage, "comparison-moved-later")
+            publish_contribution(
+                writer,
+                storage,
+                moved_claim,
+                _contribution(steps=(_step(moved_day, revision=2, count=20),)),
+                provenance=ProvenanceKind.UPLOAD,
+            )
+            writer.commit()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(research_module, "_comparison_lineage_metadata", move_source_after_values)
+    with app.state.session_factory() as db:
+        rows = descriptive_comparison(
+            db,
+            researcher,
+            study.id,
+            participant_ids=(participant.id,),
+            start_date=original_day,
+            end_date=original_day,
+            metrics=(MetricName.STEPS,),
+        )
+
+    assert len(rows) == 1
+    assert rows[0].value_integer == 10
+    assert rows[0].provenance == ("mock",)
+    assert rows[0].synthetic_status == "synthetic"
+
+
+def test_comparison_retains_selected_revision_when_current_source_replaces_same_date(
+    app, tmp_path, monkeypatch
+) -> None:
+    """Lineage remains tied to the old value when a current pointer is replaced."""
+
+    storage = PrivateStorage(tmp_path)
+    local_day = date(2026, 5, 6)
+    with app.state.session_factory() as db:
+        study = create_study(db, "COMPARISONREPLACED")
+        researcher = create_user(db, "comparison-replaced-researcher@example.test")
+        patient = create_user(db, "comparison-replaced-patient@example.test")
+        grant_researcher(db, researcher, study)
+        participant, _ = create_participant(db, patient, study, code="P-COMPARISON-REPLACED")
+        first_claim = _claim(db, participant.id, storage, "comparison-replaced-first")
+        publish_contribution(
+            db,
+            storage,
+            first_claim,
+            _contribution(steps=(_step(local_day, revision=1, count=10),)),
+            provenance=ProvenanceKind.MOCK,
+        )
+        db.commit()
+
+    original = research_module._comparison_lineage_metadata
+
+    def replace_source_after_values(*args, **kwargs):
+        with app.state.session_factory() as writer:
+            replacement_claim = _claim(writer, participant.id, storage, "comparison-replaced-later")
+            publish_contribution(
+                writer,
+                storage,
+                replacement_claim,
+                _contribution(steps=(_step(local_day, revision=2, count=99),)),
+                provenance=ProvenanceKind.UPLOAD,
+            )
+            writer.commit()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        research_module,
+        "_comparison_lineage_metadata",
+        replace_source_after_values,
+    )
+    with app.state.session_factory() as db:
+        rows = descriptive_comparison(
+            db,
+            researcher,
+            study.id,
+            participant_ids=(participant.id,),
+            start_date=local_day,
+            end_date=local_day,
+            metrics=(MetricName.STEPS,),
+        )
+
+    assert len(rows) == 1
+    assert rows[0].value_integer == 10
+    assert rows[0].provenance == ("mock",)
+    assert rows[0].synthetic_status == "synthetic"
 
 
 def test_sleep_query_uses_end_local_date_and_returns_offsets_without_source_keys(app) -> None:
