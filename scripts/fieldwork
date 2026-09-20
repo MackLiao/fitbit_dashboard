@@ -44,7 +44,7 @@ Commands:
 Default private state is .local/stage5-native under this checkout. Override it only with
 FIELDWORK_LOCAL_ROOT pointing to another directory beneath this checkout's .local directory.
 Native defaults bind PostgreSQL/API/web to 127.0.0.1 ports 56441/8010/5180. Runtime
-overrides: FIELDWORK_{UV,PYTHON_BIN,PG_BIN_DIR,NODE_BIN,PNPM_BIN},
+overrides: FIELDWORK_{UV_BIN,PYTHON_BIN,PG_BIN_DIR,NODE_BIN,PNPM_BIN},
 FIELDWORK_NATIVE_{PG,API,WEB}_PORT, FIELDWORK_LOCAL_ROOT, and FIELDWORK_MIN_FREE_KIB.
 USAGE
 }
@@ -212,6 +212,20 @@ ensure_private_file() {
   chmod 600 "$path"
 }
 
+ensure_private_postgres_log() {
+  local path="$LOG_DIR/postgres.log"
+  if [[ -L "$path" ]]; then
+    die "PostgreSQL log path must be a private regular file"
+  fi
+  if [[ -e "$path" ]]; then
+    [[ -f "$path" ]] || die "PostgreSQL log path must be a private regular file"
+  else
+    (umask 077; : >"$path") || die "PostgreSQL log path could not be created"
+  fi
+  [[ -f "$path" && ! -L "$path" ]] || die "PostgreSQL log path must be a private regular file"
+  chmod 600 "$path"
+}
+
 write_runtime_env() {
   local temporary
   temporary="$(mktemp "$STATE_DIR/.runtime.env.XXXXXX")"
@@ -291,6 +305,7 @@ assert_owned_service_after_readiness() {
 
 initialize_postgres_cluster() {
   [[ ! -L "$PGDATA" ]] || die "the PostgreSQL data directory must not be a symbolic link"
+  ensure_private_postgres_log
   if [[ ! -f "$PGDATA/PG_VERSION" ]]; then
     [[ ! -e "$PGDATA" || -d "$PGDATA" ]] || die "the PostgreSQL data path is not a directory"
     mkdir -p "$PGDATA"
@@ -302,6 +317,7 @@ initialize_postgres_cluster() {
 }
 
 start_postgres() {
+  ensure_private_postgres_log
   if is_owned_running postgres; then
     "$PG_CTL" status -D "$PGDATA" >/dev/null 2>&1 || die "PostgreSQL metadata is running but its data directory is not"
     return
@@ -328,6 +344,7 @@ start_postgres() {
 }
 
 stop_postgres() {
+  ensure_private_postgres_log
   if is_owned_running postgres; then
     :
   else
