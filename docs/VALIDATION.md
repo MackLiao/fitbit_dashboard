@@ -197,7 +197,7 @@ This host had no Caddy executable and no Docker Compose plugin. No container
 image was built or pulled, no container was run, and no HTTPS or PostgreSQL 16
 recovery result is claimed. No tooling was installed to change that limitation.
 
-## Stage 6 frontend design candidate
+## Stage 6 frontend design refinement
 
 The Stage 6 candidate adds official Carbon React 1.116.0, React-is 19.3.0,
 local IBM Plex Sans/Mono assets, and Sass 1.104.1. The initial dependency add
@@ -222,7 +222,7 @@ module rather than adding local size overrides. After rebuild, main's browser
 recheck measured a 32px theme control, 40px email/password fields and password
 visibility control, and a 48px submit control with expected padding.
 
-The final source checks for this candidate passed:
+The source checks at `38d7943` passed:
 
 - `pnpm test`: 21 files, 72 tests.
 - `pnpm typecheck` and `pnpm build` with telemetry disabled and workspace temp/cache.
@@ -249,8 +249,9 @@ for both recognized password cases without changing the safe alert, error
 classification, API, or session behavior. Its new reviewer guidance probe passes
 1/1, focused Login/Invitation tests pass 7/7, and typecheck passes. A full suite,
 build, frozen-lock, and adapted-probe rerun was intentionally not repeated for
-this copy-only change; the earlier results remain attributed to `38d7943` pending
-the same reviewer's final recheck.
+this copy-only change at that point. The same reviewer then approved `cadb114`
+after fresh focused checks; its earlier broad results remain attributed to
+`38d7943`. The independent quality review below adds fresh broad evidence.
 
 The unchanged 20 independent session/invitation probe sources were reproduced
 through their original configurations. Fifteen passed. The five failures were
@@ -266,7 +267,7 @@ unchanged originals pass and did not change application auth/session behavior.
 
 The pre-refactor asset baseline in `.local/stage6-asset-baseline.json` was
 341,487 bytes JavaScript (99,878 gzip) and 23,651 bytes CSS (5,929 gzip). The
-current production build emits 450,642 bytes JavaScript (133,652 gzip) and
+production build at `38d7943` emits 450,642 bytes JavaScript (133,652 gzip) and
 301,063 bytes CSS (34,460 gzip), plus five local Plex files totaling 100,616
 bytes (100,756 gzip). The increase is recorded as the cost of selected Carbon
 component/theme/layout CSS and the design foundation; it is not a performance or
@@ -305,8 +306,31 @@ claimed or bypassed. The browser rehearsal used the documented native instance,
 whose data includes a historical March 9 test upload; it is not evidence of a
 fresh final seed. The rejected BROWSER-QA access mutations remained unexecuted.
 
+### Final Stage 6 review gates
+
+Both specification and independent quality reviews approve clean `cadb114`.
+The fresh quality reviewer independently passed 72 tests across 21 frontend files,
+20 narrowly adapted critical probes, four existing specification closure probes,
+typecheck, production build, frozen-lock verification, the affected package-policy
+test and diff checks. It independently compared all original/adapted probe files;
+four change only application-alert selection, and two are identical. Original
+unadapted results remain 15/20 and are not relabeled as passing.
+
+At this exact commit the independent production measurements are 450,615 bytes
+JavaScript (133,646 gzip), 301,063 bytes CSS (34,460 gzip), and five local font files
+totaling 100,616 bytes. The reviewer inspected 21 explicit telemetry package deny
+entries covering all 50 retained installed versions. No collector ran. Its final
+frozen-lock check passed using the existing policy-verification cache copied into
+a workspace review cache, with all policies enabled. Two earlier bounded uncached
+DNS attempts are preserved; this is not a new online registry audit.
+
+The reviewer inspected main's browser report, measurements and nine native
+screenshots without operating live services or browser controls. Reports and
+command logs reside under `.local/stage6-spec-approved-cadb114` and
+`.local/stage6-quality-review-cadb114` in the isolated build worktree. Later fresh
+main-checkout evidence will have its own root `.local` paths.
+
 ## Pending evidence
 
-- Complete the Stage 6 independent specification and quality reviews, then the
-  planned root integration and fresh runtime acceptance.
+- Fresh integrated review, then planned root integration and fresh runtime acceptance.
 - No container image, HTTPS, or PostgreSQL 16 recovery result is claimed.

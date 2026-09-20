@@ -7,8 +7,9 @@ data, as agreed when Google integration credentials were unavailable.
 
 **Delivery checkpoint:** backend, initial frontend, and operations stages have
 passed specification and independent quality reviews. Two native backup/restore
-rehearsals are verified. The user-requested Carbon frontend refinement is now in
-progress, followed by final integrated review and fresh main-checkout acceptance.
+rehearsals are verified. The user-requested Carbon frontend refinement also passed
+both reviews at `cadb114`. Final integrated review and fresh main-checkout
+acceptance remain pending.
 This checkpoint is not a completed final handoff.
 
 ## Open the local demonstration

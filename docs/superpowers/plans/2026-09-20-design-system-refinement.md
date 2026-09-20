@@ -99,9 +99,9 @@ export function resolveTheme(preference: ThemePreference, systemDark: boolean): 
 
 ## Task6: Independent gates and integrated delivery
 
-- [ ] Fresh Astra xhigh specification review verifies the complete design/preservation scope and actual implementation. Same Terra implementer closes findings, same reviewer rechecks.
-- [ ] Fresh independent Astra xhigh quality review examines maintainability, accessibility, theme/build integration and regressions. Close material findings and recheck.
-- [ ] Record exact gate commits and verification, including unexecuted Lighthouse/container/lab/live-provider checks. Do not claim final root integration has occurred yet.
+- [x] Fresh Astra xhigh specification review verifies the complete design/preservation scope and actual implementation. Same Terra implementer closes findings, same reviewer rechecks.
+- [x] Fresh independent Astra xhigh quality review examines maintainability, accessibility, theme/build integration and regressions. Close material findings and recheck.
+- [x] Record exact gate commits and verification, including unexecuted Lighthouse/container/lab/live-provider checks. Do not claim final root integration has occurred yet.
 - [ ] Continue to the planned fresh integrated review, safe local root fast-forward, fresh seed/runtime and actual browser/HTTP acceptance. No remote deployment/push or premature final handoff.
 
 ## Runtime and review constraints
@@ -179,3 +179,13 @@ all 20 adapted session/invitation probes, the affected native package-policy tes
 typecheck, production build and warm frozen-lockfile policy verification. Main's
 focused browser recheck is recorded in `.local/stage6-browser-evidence.md`;
 same-reviewer recheck remains open.
+
+
+## Review closure
+
+Both reviews approve `cadb114`. Independent quality checks at that exact commit:
+72 frontend tests, 20 adapted critical probes, four specification closure probes,
+typecheck, production build, frozen-lock policy verification, the affected package
+policy test and diff check. See Validation and review-log for cache provenance,
+original probe limitations, actual browser attribution and all closed findings.
+Final integrated review and fresh main-checkout acceptance remain pending.

@@ -178,3 +178,39 @@ application gate or recovery run. All original snapshots/private data are preser
 
 The user-requested Stage6 frontend refinement, fresh integrated review and final
 main-checkout runtime remain separate gates before delivery.
+
+
+## Stage 6: requested frontend design refinement
+
+Specification and fresh independent quality reviews approve `cadb114`.
+The user-invoked design skill explicitly treats dashboards separately; this stage
+uses its suggested Carbon foundation with local Plex fonts, semantic light/dark
+and System themes, consistent controls, responsive navigation and accessible error
+associations. Fieldwork identity, routes, form order, consent, data and session
+semantics remain preserved.
+
+Specification review closed five findings: export options overflowing at tablet
+widths, credential error associations, hidden selected archive filenames, an
+omitted Carbon icons telemetry deny entry, and a stale-node receipt test. A final
+helper-copy correction gives accurate guidance for both new and existing invited
+accounts. Main reproduced and rechecked the export defect at actual 900/1024px
+viewports and the login error associations in the controlled browser.
+
+The independent quality reviewer inspected the final composition, installed Carbon
+handlers, package policy, original/adapted probes and nine saved browser screenshots.
+Fresh checks at `cadb114` passed 72 frontend tests, 20 adapted critical session
+probes, four specification closure probes, typecheck, build, frozen-lock policy
+verification, one affected package-policy test and diff checks. The original probes
+remain preserved as 15/20: their five failures assume one or no global alert, while
+Carbon includes empty counter alerts. Independently compared compatibility copies
+change only application-alert selection; all substantive assertions remain.
+
+The final asset measurements are 450,615 bytes JavaScript (133,646 gzip), 301,063
+bytes CSS (34,460 gzip), and five local font files totaling 100,616 bytes. No
+Lighthouse or complete accessibility certification is implied. Frozen-lock
+verification reused the existing policy cache after two bounded DNS failures;
+no supply-chain policy was bypassed and no telemetry collector ran.
+
+Reports are preserved under the build worktree's ignored .local directories:
+stage6-spec-approved-cadb114 and stage6-quality-review-cadb114. Final integrated
+review and fresh main-checkout acceptance remain separate delivery gates.

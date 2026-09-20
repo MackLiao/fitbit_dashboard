@@ -94,7 +94,7 @@ After Stage5 and Stage6 gates, conduct a fresh Astra integrated review, fix mate
 - [x] Stage 3 implementation / spec / quality (cb9061b; 130 backend tests; independent specification and quality approvals)
 - [x] Stage 4 implementation / spec / quality (8e1ff9d; 56 frontend tests and 20 independent reviewer probes; both Astra approvals, typecheck/build/frozen lock pass; backend 132 tests plus fresh-seed UTC duration check)
 - [x] Stage 5 implementation / spec / quality (f787575; both independent approvals, focused descriptor/locking regressions; full native gate and second recovery at6ce2da4)
-- [ ] Stage 6 frontend design refinement / spec / quality
+- [x] Stage 6 frontend design refinement / spec / quality (cadb114; both independent approvals, 72 frontend tests, 20 adapted critical probes, four specification probes, typecheck/build/frozen lock)
 - [ ] Final integrated review and verified handoff
 
 ## Evidence policy
