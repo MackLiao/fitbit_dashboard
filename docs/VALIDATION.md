@@ -29,9 +29,10 @@ and authorized ZIP download inspection. It was not an automated Playwright suite
 
 At the reviewed frontend head, the normal patient sign-out then researcher sign-in
 walkthrough passed, and the stable viewport checks recorded readable compact
-research and patient charts. Fresh final-root browser screenshots and final-root
-browser acceptance remain separate pending work; padded/intermediate captures are
-not final presentation evidence.
+research and patient charts. Fresh final-root browser screenshots and acceptance
+are recorded in the final integration section below. These earlier walkthroughs
+are separate evidence;
+padded/intermediate captures are not final presentation evidence.
 
 Automatic approval review rejected two optional browser mutations: assigning
 `researcher@example.test` to the temporary `BROWSER-QA` study and revoking that
@@ -481,7 +482,94 @@ access mutation ran for this correction. No dependency installation ran. A fresh
 root integration, native launcher acceptance, full backend/application gate, and
 the already-planned final review remain separate work.
 
-## Pending evidence
+## Final integrated review and root delivery
 
-- Fresh integrated review, then planned root integration and fresh runtime acceptance.
-- No container image, HTTPS, or PostgreSQL 16 recovery result is claimed.
+Independent Astra xhigh review first requested corrections at `d8eebed`.
+`221196c` closes both material findings: the native launcher exports validated
+checkout-owned temporary/cache/state paths before dependencies and child services,
+while preserving user config discovery; invitation password errors use an exact
+safe client code through the real HTTP-client-to-page boundary. A separate
+specification recheck and the integrated reviewer approved the affected change.
+The unchanged direct-component probe remains 2/3 because its error fixture lacks
+the actual client classification. An independently checked compatibility copy
+changes only that code fixture and passes 3/3; the unchanged real HTTP probe passes
+4/4. Earlier Carbon alert-selector compatibility copies and their original failures
+remain separately recorded above.
+
+During actual switchover, an owned API exited between identity and cwd reads.
+`a606636` classifies only a confirmed disappearance as an already-ended process,
+retaining fail-closed behavior for a live or uninspectable PID. Independent review
+passed 32 boundary probes and the two shipping regressions. Worktree shutdown then
+completed normally; no database or private files were removed. The cold-install
+policy correction at `481aa190` explicitly denies the optional watcher install
+hook. The final integrated reviewer approves exact code
+`481aa190ebd49628b5e1307fb3d5954001e69344`; prior approvals carry forward for
+unchanged scope. No material code-review findings remain open.
+
+The root checkout was safely fast-forwarded to that code. Pnpm's failed first
+attempt had added exactly one unresolved watcher policy placeholder. Its diff was
+preserved as `.local/final-bootstrap-pnpm-generated-policy.patch`; only that
+confirmed generated line was removed before the reviewed policy commit was
+integrated. The original untracked pnpm store and all historical evidence remain.
+
+### Actual main-checkout acceptance
+
+All new result paths in this subsection are relative to the **main project root**.
+Historical reviewer/rehearsal paths elsewhere in this document are relative to
+`.worktrees/fresh-build`, unless explicitly stated otherwise.
+
+- Bootstrap retry at `481aa190` succeeded in **52.624 seconds**, ending
+  2026-09-20 05:37:11 UTC. It reused dependencies and policy verification from the
+  preserved failed cold attempt, created a new native PostgreSQL 14 cluster and
+  application database, migrated through `20260919_0008`, seeded and started.
+  `.local/final-bootstrap-attempt-2.json` and `.log` preserve the complete run;
+  `.local/final-bootstrap.json` and `.log` remain the initial 212.231-second failure.
+- `.local/final-ownership-before-tests.json` independently matches recorded and
+  actual PID/start/command/cwd for root PostgreSQL, API, worker and web. No service
+  command points into the old worktree; database port 56441/data directory agree.
+- The complete root `scripts/fieldwork test` exited 0 in **98.601 seconds**, ending
+  05:39:20 UTC: **169 backend tests** in 82.71s; Ruff format across 68 files and lint;
+  **81 frontend tests across 22 files**; TypeScript and production build. Tests use
+  a separate database and private test storage. Evidence is
+  `.local/final-native-gate.json` and `.log`. This was the one complete gate after
+  relocating to the root; subsequent documentation-only changes do not alter code.
+- Read-only SQL at 05:39:39 UTC confirms 100 primary/101 total participants,
+  327,243 daily rows from 2023-03-09 through 2026-03-08, 6,510 raw step/heart-rate
+  records, 35 sleep sessions and 140 stages. There are no nonseed raw contributions,
+  source connections, export jobs, invitations or browser-QA accounts. Evidence:
+  `.local/final-acceptance-seed.json`.
+- Four-role HTTP acceptance at 05:39:42 UTC confirms readiness 200/no-store health
+  responses, 100 authorized coded researcher rows, 1,091 recorded steps days over
+  the full range, researcher and patient March 8 daily/detail asleep 360, mock-only
+  availability, and 403 for admin/secondary-researcher access to primary health.
+  Each of the four public demo sessions logs out and then receives 401 from `/me`.
+  Evidence: `.local/final-acceptance-http.json`. Login/logout were its only writes.
+- Main's controlled browser pass covers researcher overview/detail/empty exports,
+  patient own charts/seed-only contribution history, and administrator clean study,
+  people and empty invitation views. It verifies displayed sleep 360, UTC/original
+  offsets, normal role transitions and explicit synthetic/live-unavailable labels.
+  Three unedited native PNGs were saved and visually inspected in
+  `.local/final-browser`; its `acceptance.md` and DOM snapshots describe the exact
+  scope. Final native viewport 1280×720 has page client/scroll widths 1265/1265;
+  System theme is restored and the fresh browser error log is empty. Earlier Stage6
+  evidence supplies the broader responsive/theme checks; this is not a second full
+  matrix or an automated end-to-end suite.
+
+The integrated reviewer separately audited the final root logs, helpers, timestamps,
+counts and artifact hashes without rerunning tests or changing services/data. Its
+report is `.worktrees/fresh-build/.local/final-integrated-review-481aa19/final-root-evidence-review.md`.
+It supports the bootstrap, ownership, native gate, SQL and four-account HTTP claims;
+main owns the separate browser and cleanup evidence. Older manual API/worker/web
+and the exact original PostgreSQL cluster were stopped after identity checks;
+`.local/final-cleanup.json` records the outcome. All historical benchmark/private
+files and both verified recovery snapshots remain intact.
+
+### Remaining unexecuted validation
+
+Live Google OAuth/transport/worker sync is unimplemented and real Takeout archives
+are unsupported. Credentials alone do not close those implementation gaps. No
+container build/run, public HTTPS, PostgreSQL 16 container recovery, institutional
+consent integration, full native-resolution three-year benchmark, Lighthouse or
+clinical/regulatory certification result is claimed. Neither rejected BROWSER-QA
+access mutation nor expanded withdrawal browser QA was executed. Isolated automated
+boundary tests and native PostgreSQL 14 recovery evidence remain clearly separate.

@@ -214,3 +214,32 @@ no supply-chain policy was bypassed and no telemetry collector ran.
 Reports are preserved under the build worktree's ignored .local directories:
 stage6-spec-approved-cadb114 and stage6-quality-review-cadb114. Final integrated
 review and fresh main-checkout acceptance remain separate delivery gates.
+
+
+## Final integrated review and main-checkout delivery
+
+Independent Astra xhigh review at `d8eebed` found two integration gaps: native
+child/dependency environment isolation and invitation password error classification
+through the actual HTTP client. Terra max corrected both at `221196c`; the affected
+specification review and integrated review approved that head. Subsequent observed
+shutdown and cold-install defects received narrow Terra corrections and independent
+Astra rechecks at `a606636` and `481aa190`, respectively. Final code approval is
+`481aa190ebd49628b5e1307fb3d5954001e69344`, with no material finding left open.
+The exact reports remain in the worktree's `.local/final-integrated-review-*` and
+`.local/stage6-spec-client-review-221196c` directories.
+
+Main integrated the approved code into the project root. The first cold bootstrap
+failed on an unclassified optional watcher hook; its original log and generated
+placeholder diff remain preserved. After explicit deny classification, the retry
+succeeded in 52.624 seconds using the already-installed dependencies. The complete
+root native gate then passed 169 backend and 81 frontend tests, lint, typecheck and
+build in 98.601 seconds. Fresh read-only seed and four-role HTTP checks passed.
+A separate reviewer evidence audit confirms the root head, logs, helper semantics,
+chronology and counts; it does not claim to have operated the browser or services.
+
+Main's final browser acceptance verifies the clean researcher, patient and admin
+workspaces and saved three native screenshots. The old owned manual services and
+original PostgreSQL cluster were stopped with identity checks; files were retained.
+The verified root application remains running at 127.0.0.1:5180. Handoff and
+Validation record commands, evidence locations and mock/live/Takeout/container
+limitations. No remote push, publication or deployment occurred.

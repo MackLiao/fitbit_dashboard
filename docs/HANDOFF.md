@@ -5,12 +5,13 @@ PostgreSQL database, private data storage, and a separate durable worker. No
 legacy application code or database was migrated. The local build uses synthetic
 data, as agreed when Google integration credentials were unavailable.
 
-**Delivery checkpoint:** backend, initial frontend, and operations stages have
-passed specification and independent quality reviews. Two native backup/restore
-rehearsals are verified. The user-requested Carbon frontend refinement also passed
-both reviews at `cadb114`. Final integrated review and fresh main-checkout
-acceptance remain pending.
-This checkpoint is not a completed final handoff.
+**Local delivery verified:** the complete application, requested Carbon frontend
+refinement, tests, and lab deployment package are integrated into the main project
+folder. Independent integrated review approves code `481aa190`; the final root gate
+passes **169 backend and 81 frontend tests**, lint, typecheck and production build.
+Fresh database, four-role HTTP and actual browser acceptance passed. Two earlier
+native backup/restore rehearsals are also verified. This is a synthetic local
+application; the real-provider and lab-deployment limits below remain explicit.
 
 ## Open the local demonstration
 
@@ -18,23 +19,25 @@ The native launcher defaults to [http://127.0.0.1:5180](http://127.0.0.1:5180),
 with its API at `127.0.0.1:8010` and a dedicated PostgreSQL cluster on port `56441`.
 These are loopback addresses on the machine running the application.
 
-For this host, the final root handoff will include a private, non-secret
-`.local/host-environment.sh` selecting the verified Node24, pnpm11, Python3.11,
-uv and PostgreSQL14 binaries. Its creation and root startup remain pending.
-The intended command surface after final integration is:
+On this host, the private, non-secret `.local/host-environment.sh` selects the
+verified Node24, pnpm11, Python3.11, uv and PostgreSQL14 binaries. From the project
+root, use:
 
 ```sh
 source .local/host-environment.sh
-./scripts/fieldwork dev
 ./scripts/fieldwork status
+./scripts/fieldwork start
 ./scripts/fieldwork stop
 ```
 
-`dev` explicitly bootstraps dependencies, migrations, and the synthetic seed before
-starting services. `start` resumes a bootstrapped installation without reseeding.
-See [Operations](OPERATIONS.md) for prerequisites, runtime binary overrides, private
-state locations, backup/restore commands, and the separate lab package. Final root
-startup and the exact running-service state remain pending at this checkpoint.
+The API, worker, web server and dedicated PostgreSQL cluster were left running
+from this main checkout at handoff. `start` resumes the prepared installation
+without reseeding. For a new installation, `./scripts/fieldwork dev` explicitly
+bootstraps locked dependencies, migrations and the synthetic seed before starting.
+See [Operations](OPERATIONS.md) for prerequisites, binary overrides, private state,
+backup/restore commands and the separate lab package. The older worktree/manual
+services were stopped; their databases, benchmarks and recovery evidence remain
+preserved under `.worktrees/fresh-build/.local` and its backend private directories.
 
 All accounts below use **`fieldwork-demo-only`**. These are public, local demo
 credentials; production mode rejects demonstration seeding.
@@ -53,6 +56,8 @@ Patients can still read their own data after withdrawing from a study.
 
 ## What is included
 
+- Carbon controls, locally served IBM Plex typography, System/Light/Dark themes,
+  responsive role navigation, keyboard focus behavior and associated field errors.
 - Invitation-only accounts, secure sessions, role-specific workspaces, multiple
   studies, study-scoped permissions, and local one-time invitation links.
 - Patient charts, a synthetic ZIP sample/upload flow, durable import receipts,

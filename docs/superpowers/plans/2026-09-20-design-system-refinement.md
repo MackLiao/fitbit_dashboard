@@ -102,7 +102,7 @@ export function resolveTheme(preference: ThemePreference, systemDark: boolean): 
 - [x] Fresh Astra xhigh specification review verifies the complete design/preservation scope and actual implementation. Same Terra implementer closes findings, same reviewer rechecks.
 - [x] Fresh independent Astra xhigh quality review examines maintainability, accessibility, theme/build integration and regressions. Close material findings and recheck.
 - [x] Record exact gate commits and verification, including unexecuted Lighthouse/container/lab/live-provider checks. Do not claim final root integration has occurred yet.
-- [ ] Continue to the planned fresh integrated review, safe local root fast-forward, fresh seed/runtime and actual browser/HTTP acceptance. No remote deployment/push or premature final handoff.
+- [x] Complete fresh integrated review, safe local root fast-forward, fresh seed/runtime and actual browser/HTTP acceptance. Code `481aa190` approved; root gate 169 backend/81 frontend. No remote deployment or push.
 
 ## Runtime and review constraints
 
@@ -110,7 +110,7 @@ One shipping implementer at a time. Main and reviewers do not make concurrent
 implementation edits. Use the existing worktree `build/fresh-platform`; do not
 create another checkout or mutate root. All temp/cache/DB artifacts stay under the
 workspace volume because the system volume is nearly full. Use bundled Node24,
-pnpm11, Python3.11 and native PostgreSQL14 only where narrow operation tests need it.
+pnpm11, Python3.11 and native PostgreSQL 14 only where narrow operation tests need it.
 No Docker installation or service management outside owned instances.
 
 The two optional BROWSER-QA access changes rejected by automatic review are never
@@ -178,7 +178,7 @@ Login/Invitation/Contribute regression, the 3-case isolated specification probe,
 all 20 adapted session/invitation probes, the affected native package-policy test,
 typecheck, production build and warm frozen-lockfile policy verification. Main's
 focused browser recheck is recorded in `.local/stage6-browser-evidence.md`;
-same-reviewer recheck remains open.
+the subsequent same-reviewer closure is recorded below.
 
 
 ## Review closure
@@ -188,4 +188,4 @@ Both reviews approve `cadb114`. Independent quality checks at that exact commit:
 typecheck, production build, frozen-lock policy verification, the affected package
 policy test and diff check. See Validation and review-log for cache provenance,
 original probe limitations, actual browser attribution and all closed findings.
-Final integrated review and fresh main-checkout acceptance remain pending.
+Final integrated review approves code `481aa190`. Main-checkout bootstrap, full native gate (169 backend/81 frontend), fresh seed, four-role HTTP and controlled-browser acceptance passed; see HANDOFF and VALIDATION.

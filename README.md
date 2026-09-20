@@ -13,6 +13,9 @@ Real Google Takeout archives are unsupported and unverified.
 
 ## Run the local demonstration
 
+For this prepared machine, [the handoff](docs/HANDOFF.md) includes the running URL,
+demo accounts, host binary selection and verified restart commands.
+
 From any directory, invoke the native command with its absolute checkout path
 or change to the checkout root. It finds its own checkout and keeps all runtime
 state below that checkout's ignored `.local` directory.
