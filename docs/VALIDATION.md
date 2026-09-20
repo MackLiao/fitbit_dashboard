@@ -66,15 +66,15 @@ row even though that endpoint returns all metrics; selecting the `sleep` row
 passed without an application change. Evidence is retained privately as
 `.local/coordinator-stage5-http-20260919.json`.
 
-The complete focused Stage 5 operations suite passed 17 tests in 3.45 seconds.
+The complete focused Stage 5 operations suite passed 17 tests in 3.43 seconds.
 It covers readiness, password input and redaction, runtime identity and
 symlink-safe metadata/log/launcher roots, the disposable occupied-port guard,
 backup inventory/digest checks, configurable Vite proxy behavior, recovery
 rehearsal refusal paths, and the isolated PostgreSQL boundary test. That
 boundary test exercised sample upload and worker,
-  researcher query and ZIP manifest, mock disconnect denial, withdrawal/revoked
-  export denial, and invitation/account acceptance. Its withdrawal runs only in
-  a disposable pytest schema and does not alter the primary demonstration.
+researcher query and ZIP manifest, mock disconnect denial, withdrawal/revoked
+export denial, and invitation/account acceptance. Its withdrawal runs only in a
+disposable pytest schema and does not alter the primary demonstration.
 
 ## Full native gate
 
@@ -82,8 +82,44 @@ The native `scripts/fieldwork test` command completed successfully on the
 dedicated Stage 5 PostgreSQL 14 test database and private test storage. It ran
 149 backend tests in 89.58 seconds, Ruff format across 67 files, Ruff lint,
 18 frontend test files with 57 tests, TypeScript typecheck, and a Vite production
-build. The command uses the locked dependencies and private uv/pnpm caches; its
+build. The command uses locked dependencies and private uv/pnpm caches; its
 private log is `.local/stage5-native/full-gate-green.log`.
+
+The committed recovery candidate is
+`84f87a28871ee7470df83caea5be15c4ff502589`. Its one-line post-gate atomic
+backup-metadata hardening was covered by the focused suite above and by the real
+backup/restore rehearsal below.
+
+## Committed-candidate integration and recovery
+
+At 00:21:12 UTC, the committed Stage 5 source completed a real HTTP integration
+run against its dedicated API, worker, PostgreSQL cluster, and private storage.
+The patient sample upload returned 202 and its worker job succeeded; a primary
+`DEMO` researcher queried `P-DEMO-001` for 2026-03-09, created a daily export,
+and downloaded its ZIP. The ZIP contained `daily.csv` and an
+`fieldwork-export/v1` manifest. Its SHA-256 was
+`bdb986e1416afc029ecaa240214f1df98513ed00b21252ff5faf5abeb8e32abf` and its
+size was 1,990 bytes. A mock source then disconnected and rejected a sync with
+409; patient and researcher sessions both logged out and received `/api/auth/me`
+401. Safe evidence is private at `.local/stage5-native/evidence/native-integration.json`.
+
+The explicit native backup command quiesced only the verified Stage 5 API and
+worker, then restarted them. Backup `stage5-rehearsal-20260920`, created at
+`2026-09-20T00:21:45.623949+00:00`, records the committed candidate revision,
+complete schema revision `20260919_0008`, a 29,342,391-byte custom PostgreSQL
+dump, and 95 private files. Restore into the fresh
+`fitbit_restore_stage5_rehearsal` database and fresh
+`stage5-restored-20260920` storage root verified every backup hash before
+installation and then validated 91 database file references. The restored private
+root contains all 95 snapshot files with private permissions.
+
+The native recovery verifier then opened authorized source and restored
+applications, confirmed the expected schema, compared the representative query,
+full export manifest, and downloaded ZIP digest, and wrote a passing safe record
+at `.local/stage5-native/evidence/recovery-rehearsal.json`. The source database,
+restored database, source storage, restored storage, backup, and evidence remain
+intact for review. Native PostgreSQL 14 evidence does not validate the unexecuted
+PostgreSQL 16 container package.
 
 ## Lab package static validation
 
@@ -100,9 +136,6 @@ recovery result is claimed. No tooling was installed to change that limitation.
 
 ## Pending evidence
 
-- From a committed application revision, run the dedicated PostgreSQL 14 backup
-  and fresh-target restore rehearsal, then validate an authorized restored query
-  and a representative export manifest/revision comparison.
 - Complete independent Stage 5 specification and quality reviews, then integrate
   and verify the final root runtime.
 - Capture freshly inspected final-root browser screenshots. Do not substitute
