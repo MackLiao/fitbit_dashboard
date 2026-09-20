@@ -81,8 +81,38 @@ def test_lab_package_has_locked_nonroot_same_origin_production_topology() -> Non
     web_dockerfile = _read("deploy/Dockerfile.web")
     assert "pnpm install --frozen-lockfile" in web_dockerfile
     assert "frontend/pnpm-workspace.yaml" in web_dockerfile
+    assert "ENV IBM_TELEMETRY_DISABLED=true" in web_dockerfile
+    assert web_dockerfile.index("ENV IBM_TELEMETRY_DISABLED=true") < web_dockerfile.index(
+        "pnpm install --frozen-lockfile"
+    )
     assert "FROM caddy:2.11.4-alpine" in web_dockerfile
     assert "USER fieldwork" in web_dockerfile
+
+    workspace_policy = yaml.safe_load(_read("frontend/pnpm-workspace.yaml"))
+    assert workspace_policy["allowBuilds"]["esbuild"] is True
+    for package in (
+        "@carbon/colors",
+        "@carbon/feature-flags",
+        "@carbon/grid",
+        "@carbon/icon-helpers",
+        "@carbon/layout",
+        "@carbon/motion",
+        "@carbon/react",
+        "@carbon/styles",
+        "@carbon/themes",
+        "@carbon/type",
+        "@carbon/utilities",
+        "@ibm/plex",
+        "@ibm/plex-mono",
+        "@ibm/plex-sans",
+        "@ibm/plex-sans-arabic",
+        "@ibm/plex-sans-devanagari",
+        "@ibm/plex-sans-hebrew",
+        "@ibm/plex-sans-thai",
+        "@ibm/plex-sans-thai-looped",
+        "@ibm/plex-serif",
+    ):
+        assert workspace_policy["allowBuilds"][package] is False
 
     caddyfile = _read("deploy/Caddyfile")
     assert "handle /api/*" in caddyfile

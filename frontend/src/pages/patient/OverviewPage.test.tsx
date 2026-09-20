@@ -22,7 +22,13 @@ describe('PatientOverviewPage', () => {
 
     expect(screen.queryByText('No archive receipt has been created yet.')).not.toBeInTheDocument()
     expect(screen.queryByText('No collection source is connected.')).not.toBeInTheDocument()
-    expect(screen.getAllByRole('alert')).toHaveLength(2)
+    const applicationAlerts = screen.getAllByText('That data could not be shown')
+      .map((title) => title.closest('[role="alert"]'))
+    expect(applicationAlerts).toHaveLength(2)
+    applicationAlerts.forEach((alert) => {
+      expect(alert).not.toBeNull()
+      expect(alert).toHaveTextContent('The request could not be completed.')
+    })
     expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(2)
   })
 })

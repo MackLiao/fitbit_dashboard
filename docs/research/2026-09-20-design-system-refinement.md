@@ -125,12 +125,15 @@ Primary verification on2026-09-20UTC:
   all native/container build/install entrypoints. pnpm must explicitly disallow
   telemetry-only dependency scripts, preserving the existing esbuild permission.
 
-Proposed install from frontend, using bundledNode24/pnpm11 and workspace caches:
-`IBM_TELEMETRY_DISABLED=true pnpm add --save-exact @carbon/react@1.116.0 react-is@19.3.0 @ibm/plex-sans@1.1.0 @ibm/plex-mono@2.5.0`
-and `IBM_TELEMETRY_DISABLED=true pnpm add -D --save-exact sass@1.104.1`.
-Emit/inspect the install plan before using imports. Explicitly deny package build
-scripts before install and use ignore-scripts initially if needed; keep esbuild
-functional through its already approved installation. Never enable telemetry.
+Executed install from frontend used bundledNode24/pnpm11, workspace cache/temp,
+and `--ignore-scripts` after the commands were announced:
+`IBM_TELEMETRY_DISABLED=true pnpm add --save-exact @carbon/react@1.116.0 react-is@19.3.0 @ibm/plex-sans@1.1.0 @ibm/plex-mono@2.5.0 --ignore-scripts`
+and `IBM_TELEMETRY_DISABLED=true pnpm add -D --save-exact sass@1.104.1 --ignore-scripts`.
+The installed `@carbon/react` postinstall was inspected as
+`ibmtelemetry --config=telemetry.yml` and was not run. The explicit pnpm policy
+denies every discovered Carbon/Plex telemetry-bearing package script and retains
+the existing `esbuild` allowance. `scripts/fieldwork` and `deploy/Dockerfile.web`
+also set the opt-out before frontend dependency operations. Never enable telemetry.
 Do not separately add Carbon icons/styles/themes if its supported exports suffice.
 Avoid full multilingual font output where a locally served Latin subset suffices;
 keep legitimate fallback glyphs and font licenses. Inspect compiled assets and
@@ -146,6 +149,54 @@ dependencies enables supported direct references without duplicate version trees
 Record actual before/after JS/CSS/font sizes, including gzip, and explain the
 component-library cost. No artificial benchmark claims. No new analytics, remote
 fonts, runtime CDN, marketing imagery, or additional animation framework.
+
+## Implemented candidate and browser recheck
+
+The candidate adds a root `ThemeProvider` with System/Light/Dark selection and
+Carbon `white`/`g100` roots. Fieldwork owns only a small semantic extension for
+its teal action, charts, sleep stages, coverage, status and focus colors. The
+dark primary action uses `#0f766e` with Carbon's white text-on-color, a measured
+source pair of 5.473:1. Coverage cells have explicit on-accent foreground tokens;
+raw count metadata is at least 12px. Chart tick/date labels are 15px in the
+360-unit SVG viewBox so their rendered size remains usable at narrow containers;
+the existing 600px detail-mode condition and all chart geometry remain unchanged.
+
+Selected local IBM Plex Sans regular/medium/semibold and Mono regular/medium
+Latin-1 files use `font-display: swap`, with the redistributed OFL notice at
+`frontend/public/licenses/IBM-Plex-OFL-1.1.txt`. Carbon component Sass is selected
+rather than importing the broad bundle. The entrypoint also imports Carbon's
+supported `layout` Sass module, which emits the layout custom properties required
+by real Carbon control heights. This was corrected after the first browser pass
+reported collapsed controls from absent layout tokens; the rebuilt sheet emits
+`--cds-layout-size-height-lg: 3rem`.
+
+Auth, patient, research and administrative routes use the shared mark, theme,
+Carbon controls and status surfaces while retaining form order, route/nav labels,
+safe errors, retries, consent/retention copy, sessions and data semantics.
+The responsive shell exposes a keyboard-tested menu and skip link. It uses dynamic
+viewport fallbacks for the shell, auth layout and scrollable mobile navigation.
+Generic repeated workspace eyebrows were retired while access, invitation,
+local-auth and study-code context remains visible.
+
+The unchanged original independent probes were deliberately reproduced. Fifteen
+of 20 passed; the five failures are only former unqualified `role=alert` assertions
+now also seeing Carbon TextInput's permanently mounted empty counter announcement.
+The original files and JSON reproduction reports are preserved. Ignored Stage6
+compatibility copies target only the application’s message-bearing Carbon inline
+notification alert, retain every session/cookie/body-race assertion, and pass all
+20 cases. This is test-harness compatibility evidence, not a change to session or
+alert runtime behavior.
+
+The corrected layout-token candidate has passed production build, typecheck, the
+full frontend regression (20 files, 66 tests), frozen-lockfile and diff checks,
+focused native telemetry/package tests (16), and the 20 adapted probe cases.
+Main then completed real-browser acceptance across auth and all role pages, both
+themes, the shell keyboard paths, representative 390/721/768/900/1024 widths,
+charts, scroll regions and selected contrast pairs. Its evidence is
+`.local/stage6-browser-evidence.md`; that report preserves the limits of the
+available browser capability. Independent gates remain pending; this document
+does not treat root integration or unexecuted Lighthouse/zoom/OS-emulation checks
+as complete.
 
 ## Acceptance
 

@@ -4,6 +4,11 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+# Carbon's optional telemetry integration must never run in Fieldwork's native
+# dependency install or build paths. Keep this explicit here rather than relying
+# on an operator's shell environment.
+export IBM_TELEMETRY_DISABLED=true
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 FIELDWORK_SCRIPT="$SCRIPT_DIR/fieldwork"

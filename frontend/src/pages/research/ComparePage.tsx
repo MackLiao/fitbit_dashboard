@@ -1,8 +1,10 @@
+import { Checkbox } from '@carbon/react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useApi } from '../../api/context'
 import type { MetricName, ResearchParticipant } from '../../api/types'
 import { DailyLineChart } from '../../components/Charts'
+import { MetricSelector } from '../../components/MetricSelector'
 import { EmptyState, ErrorState, LoadingState, StatusPill } from '../../components/State'
 import { useAsyncResource } from '../../lib/async'
 import type { AsyncResource } from '../../lib/async'
@@ -84,14 +86,14 @@ export function ResearchComparePage() {
 
   return (
     <section className="page" aria-labelledby="research-compare-title">
-      <header className="page-header"><p className="eyebrow">Research workspace</p><h1 id="research-compare-title">Compare</h1><p>Compare a small, selected coded cohort across the study range. Values and provenance come directly from the authorized API response.</p></header>
+      <header className="page-header"><h1 id="research-compare-title">Compare</h1><p>Compare a small, selected coded cohort across the study range. Values and provenance come directly from the authorized API response.</p></header>
       <ResearchDateScope />
       {!range ? <EmptyState title="Choose complete dates">Enter a valid inclusive study range above before comparing participants.</EmptyState> : null}
-      <section className="panel compare-controls"><div><span className="panel-label">Selected cohort</span><h2>Up to eight participant codes</h2><p>Selected: {selectedIds.length} of 8. This does not change the study-wide coverage range.</p></div><fieldset className="metric-selector"><legend>Metric</legend>{metrics.map((item) => <label key={item}><input type="radio" name="compare-metric" checked={metric === item} onChange={() => setCompareSelection((current) => ({ metric: item, selectedIds: current?.selectedIds ?? selectedIds }))} />{metricLabel(item)}</label>)}</fieldset></section>
+      <section className="panel compare-controls"><div><span className="panel-label">Selected cohort</span><h2>Up to eight participant codes</h2><p>Selected: {selectedIds.length} of 8. This does not change the study-wide coverage range.</p></div><MetricSelector id="compare-metric" label="Metric" value={metric} metrics={metrics} onChange={(nextMetric) => setCompareSelection((current) => ({ metric: nextMetric, selectedIds: current?.selectedIds ?? selectedIds }))} /></section>
       {participants.status === 'loading' ? <LoadingState label="Loading authorized participant codes" /> : null}
       {participants.status === 'error' ? <ErrorState message={participants.error.message} /> : null}
       {participants.status === 'ready' && !participants.data.length ? <EmptyState title="No authorized participants">This study has no participants eligible for this research workspace.</EmptyState> : null}
-      {participants.status === 'ready' && participants.data.length ? <section className="panel cohort-picker" aria-label="Select comparison cohort"><div className="cohort-picker-list">{participants.data.map((participant) => <label key={participant.id}><input type="checkbox" checked={selectedIds.includes(participant.id)} disabled={!selectedIds.includes(participant.id) && selectedIds.length >= 8} onChange={() => toggleParticipant(participant.id)} />{participant.participant_code}</label>)}</div></section> : null}
+      {participants.status === 'ready' && participants.data.length ? <section className="panel cohort-picker" aria-label="Select comparison cohort"><div className="cohort-picker-list">{participants.data.map((participant) => <Checkbox key={participant.id} id={`compare-participant-${participant.id}`} labelText={participant.participant_code} checked={selectedIds.includes(participant.id)} disabled={!selectedIds.includes(participant.id) && selectedIds.length >= 8} onChange={() => toggleParticipant(participant.id)} />)}</div></section> : null}
       {range && selectedIds.length === 0 ? <EmptyState title="Select at least one participant">Choose one or more coded participants to request an aligned comparison.</EmptyState> : null}
       {cohortScopeDenied ? <ErrorState message={deniedMessage ?? 'Cohort health data is no longer authorized for this scope.'} /> : null}
       {!cohortScopeDenied && comparisonCurrent && comparison.status === 'loading' ? <LoadingState label="Calculating descriptive values" /> : null}

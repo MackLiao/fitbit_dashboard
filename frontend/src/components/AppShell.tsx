@@ -1,18 +1,12 @@
-import { useState } from 'react'
+import { Button, HeaderMenuButton, Select, SelectItem } from '@carbon/react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+
+import { ThemeControl } from '../design/Theme'
+import { Fieldmark } from './Fieldmark'
 
 export type NavItem = { label: string; href: string }
 export type WorkspaceOption = { value: string; label: string }
-
-function Fieldmark() {
-  return (
-    <svg className="fieldmark" viewBox="0 0 34 34" aria-hidden="true">
-      <path d="M5 25V9h14v16" fill="none" stroke="currentColor" strokeWidth="2.4" />
-      <path d="M10 19h15V7h4v20H10" fill="none" stroke="currentColor" strokeWidth="2.4" />
-      <path d="M15 13h5M15 17h5M15 21h5" stroke="currentColor" strokeWidth="2.1" />
-    </svg>
-  )
-}
 
 export function AppShell({
   nav,
@@ -38,9 +32,31 @@ export function AppShell({
   children: ReactNode
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const navigate = (href: string) => {
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const main = useRef<HTMLElement>(null)
+
+  const closeMenu = (returnFocus = false) => {
     setMenuOpen(false)
+    if (returnFocus) queueMicrotask(() => menuButton.current?.focus())
+  }
+
+  useEffect(() => {
+    if (!menuOpen) return undefined
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeMenu(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [menuOpen])
+
+  const focusMain = () => main.current?.focus()
+  const navigate = (href: string) => {
+    closeMenu()
     onNavigate(href)
+    focusMain()
   }
 
   const navigation = (
@@ -63,39 +79,68 @@ export function AppShell({
 
   return (
     <div className="app-frame">
-      <button
-        type="button"
-        className="mobile-menu-button"
-        aria-expanded={menuOpen}
-        aria-controls="fieldwork-mobile-nav"
-        onClick={() => setMenuOpen((open) => !open)}
+      <a
+        className="skip-link"
+        href="#fieldwork-main"
+        onClick={(event) => {
+          event.preventDefault()
+          focusMain()
+        }}
       >
-        <span aria-hidden="true">☰</span> Menu
-      </button>
+        Skip to main content
+      </a>
+      <header className="mobile-header">
+        <div className="wordmark"><Fieldmark /><span>Fieldwork</span></div>
+        <HeaderMenuButton
+          ref={menuButton}
+          aria-label="Menu"
+          aria-controls="fieldwork-mobile-nav"
+          aria-expanded={menuOpen}
+          isActive={menuOpen}
+          isCollapsible
+          onClick={() => setMenuOpen((open) => !open)}
+        />
+      </header>
       <aside className="sidebar">
         <div className="wordmark"><Fieldmark /><span>Fieldwork</span></div>
         <p className="sidebar-subtitle">Wearable research workspace</p>
-        <label className="workspace-select-label" htmlFor="workspace-select">Workspace</label>
-        <select id="workspace-select" value={workspaceValue} onChange={(event) => onWorkspaceChange(event.target.value)}>
-          {workspaces.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </select>
+        <Select
+          id="workspace-select"
+          className="workspace-select"
+          labelText="Workspace"
+          value={workspaceValue}
+          onChange={(event) => onWorkspaceChange(event.target.value)}
+          size="sm"
+        >
+          {workspaces.map((option) => <SelectItem key={option.value} value={option.value} text={option.label} />)}
+        </Select>
         {navigation}
         <div className="account-box">
           <span className="account-email">{email}</span>
-          <button type="button" className="text-button" onClick={onLogout}>Sign out</button>
+          <ThemeControl id="fieldwork-sidebar-theme" />
+          <Button kind="tertiary" size="sm" onClick={onLogout}>Sign out</Button>
         </div>
       </aside>
       {menuOpen ? (
-        <div className="mobile-nav" id="fieldwork-mobile-nav" role="region" aria-label="Mobile workspace controls">
-          <label htmlFor="mobile-workspace-select">Mobile workspace</label>
-          <select id="mobile-workspace-select" value={workspaceValue} onChange={(event) => onWorkspaceChange(event.target.value)}>
-            {workspaces.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
+        <section className="mobile-nav" id="fieldwork-mobile-nav" role="region" aria-label="Mobile workspace controls">
+          <Select
+            id="mobile-workspace-select"
+            labelText="Mobile workspace"
+            value={workspaceValue}
+            onChange={(event) => onWorkspaceChange(event.target.value)}
+            size="sm"
+          >
+            {workspaces.map((option) => <SelectItem key={option.value} value={option.value} text={option.label} />)}
+          </Select>
           {navigation}
-          <div className="mobile-account"><span>{email}</span><button type="button" className="text-button" onClick={onLogout}>Sign out</button></div>
-        </div>
+          <div className="mobile-account">
+            <span>{email}</span>
+            <ThemeControl id="fieldwork-mobile-theme" />
+            <Button kind="tertiary" size="sm" onClick={onLogout}>Sign out</Button>
+          </div>
+        </section>
       ) : null}
-      <main className="main-content">
+      <main id="fieldwork-main" ref={main} className="main-content" tabIndex={-1}>
         <p className="demo-banner" role="status">Synthetic demonstration · records are test data, not clinical information.</p>
         {children}
       </main>

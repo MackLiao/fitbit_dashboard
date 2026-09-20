@@ -1,7 +1,10 @@
+import { Button, InlineNotification, PasswordInput } from '@carbon/react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 
 import { ApiError } from '../../api/client'
+import { Fieldmark } from '../../components/Fieldmark'
+import { ThemeControl } from '../../design/Theme'
 import type { InvitationAcceptance } from '../../api/types'
 
 export function InvitationPage({
@@ -45,6 +48,7 @@ export function InvitationPage({
 
   const invitation = (
     <section className="auth-card" aria-labelledby="invite-title">
+        <div className="wordmark auth-wordmark"><Fieldmark /> <span>Fieldwork</span></div>
         <p className="eyebrow">Invitation-only access</p>
         <h1 id="invite-title">Accept your invitation</h1>
         {result ? (
@@ -52,23 +56,24 @@ export function InvitationPage({
             <strong>{result.account_created ? 'Your account is ready.' : 'Your invitation is accepted.'}</strong>
             <p>{result.requires_login ? `Sign in with ${result.email} to continue.` : `Signed in as ${result.email}.`}</p>
             {result.participant_code ? <p>Your study code is <code>{result.participant_code}</code>.</p> : null}
-            {result.requires_login ? <button type="button" className="button" onClick={onSignIn}>Go to sign in</button> : null}
+            {result.requires_login ? <Button type="button" onClick={onSignIn}>Go to sign in</Button> : null}
           </div>
         ) : (
           <>
             <p>{signedIn ? 'Accept this invitation with the account currently signed in. If it is not the invited account, sign out before continuing.' : 'For an existing invited account, enter its current password to accept this link, then sign in. For a new account, choose a password of at least 12 characters.'}</p>
             <form onSubmit={submit} noValidate>
-              <label htmlFor="invite-password">Password <span className="optional-label">{signedIn ? '(not needed while signed in)' : '(current password or new password)'}</span></label>
-              <input id="invite-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={accountOperationPending} />
-              {error ? <p className="form-error" role="alert">{error}</p> : null}
+              <PasswordInput id="invite-password" labelText={<>Password <span className="optional-label">{signedIn ? '(not needed while signed in)' : '(current password or new password)'}</span></>} autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={accountOperationPending} />
+              {error ? <InlineNotification kind="error" role="alert" hideCloseButton title="Invitation could not be accepted" subtitle={error} /> : null}
               {accountOperationPending ? <p role="status">Finishing the current account action before accepting this invitation.</p> : null}
-              <button className="button" type="submit" disabled={pending || accountOperationPending}>{pending ? 'Accepting…' : 'Accept invitation'}</button>
-              {signedIn && onSignOut ? <button className="text-button" type="button" onClick={onSignOut}>Sign out to use another account</button> : null}
+              <Button type="submit" disabled={pending || accountOperationPending}>{pending ? 'Accepting…' : 'Accept invitation'}</Button>
+              {signedIn && onSignOut ? <Button kind="tertiary" size="sm" type="button" onClick={onSignOut}>Sign out to use another account</Button> : null}
             </form>
           </>
         )}
     </section>
   )
 
-  return embedded ? <section className="auth-page invitation-embedded">{invitation}</section> : <main className="auth-page">{invitation}</main>
+  return embedded
+    ? <section className="auth-page invitation-embedded">{invitation}</section>
+    : <main className="auth-page"><div className="auth-theme"><ThemeControl id="invitation-theme" /></div>{invitation}</main>
 }

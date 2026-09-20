@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useState } from 'react'
+import { TextInput } from '@carbon/react'
+import { useId, useLayoutEffect, useMemo, useState } from 'react'
 
 import { MAX_CALENDAR_RANGE_DAYS, validateCalendarRange } from '../lib/data'
 
@@ -31,6 +32,8 @@ export function InclusiveDateRangeControls({
   label?: string
   className?: string
 }) {
+  const instanceId = useId().replace(/:/g, '')
+  const errorId = `fieldwork-range-${instanceId}-error`
   const rangeKey = range ? `${range.startDate}:${range.endDate}` : ''
   const [draft, setDraft] = useState<InclusiveDateRange>(() => range ?? { startDate: '', endDate: '' })
 
@@ -48,10 +51,35 @@ export function InclusiveDateRangeControls({
   }
 
   return (
-    <div className={`date-controls ${className}`.trim()} aria-label={label}>
-      <label>From<input type="date" value={draft.startDate} min={bounds.first ?? undefined} max={bounds.last ?? undefined} onChange={(event) => update('startDate', event.target.value)} disabled={!range} /></label>
-      <label>To<input type="date" value={draft.endDate} min={bounds.first ?? undefined} max={bounds.last ?? undefined} onChange={(event) => update('endDate', event.target.value)} disabled={!range} /></label>
-      {validation ? <p className="date-validation" role="status">{validation}</p> : null}
-    </div>
+    <fieldset className={`date-controls ${className}`.trim()} aria-label={label}>
+      <legend className="visually-hidden">{label}</legend>
+      <TextInput
+        id={`fieldwork-range-${instanceId}-from`}
+        labelText="From"
+        type="date"
+        value={draft.startDate}
+        min={bounds.first ?? undefined}
+        max={bounds.last ?? undefined}
+        invalid={Boolean(validation)}
+        aria-describedby={validation ? errorId : undefined}
+        onChange={(event) => update('startDate', event.target.value)}
+        disabled={!range}
+        size="sm"
+      />
+      <TextInput
+        id={`fieldwork-range-${instanceId}-to`}
+        labelText="To"
+        type="date"
+        value={draft.endDate}
+        min={bounds.first ?? undefined}
+        max={bounds.last ?? undefined}
+        invalid={Boolean(validation)}
+        aria-describedby={validation ? errorId : undefined}
+        onChange={(event) => update('endDate', event.target.value)}
+        disabled={!range}
+        size="sm"
+      />
+      {validation ? <p id={errorId} className="date-validation" role="status">{validation}</p> : null}
+    </fieldset>
   )
 }

@@ -1,0 +1,34 @@
+@use '@carbon/react/scss/config' with (
+  $css--body: false,
+  $css--font-face: false
+);
+
+@use '@carbon/react/scss/reset';
+@use '@carbon/react/scss/theme' as carbon-theme;
+@use '@carbon/react/scss/themes';
+@use '@carbon/react/scss/layout';
+@use '@carbon/react/scss/components/button';
+@use '@carbon/react/scss/components/checkbox';
+@use '@carbon/react/scss/components/file-uploader';
+@use '@carbon/react/scss/components/form';
+@use '@carbon/react/scss/components/inline-loading';
+@use '@carbon/react/scss/components/notification';
+@use '@carbon/react/scss/components/radio-button';
+@use '@carbon/react/scss/components/select';
+@use '@carbon/react/scss/components/tag';
+@use '@carbon/react/scss/components/text-input';
+@use '@carbon/react/scss/components/tooltip';
+@use '@carbon/react/scss/components/ui-shell';
+
+@use './design/fonts';
+
+// ThemeProvider supplies one of these Carbon classes on the application root.
+// Keeping variables scoped there lets the rest of the product use Carbon tokens
+// while System, Light, and Dark settings change without remounting the app.
+.cds--white {
+  @include carbon-theme.theme(themes.$white);
+}
+
+.cds--g100 {
+  @include carbon-theme.theme(themes.$g100);
+}

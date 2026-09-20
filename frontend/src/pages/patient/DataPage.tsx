@@ -1,8 +1,10 @@
+import { Select, SelectItem } from '@carbon/react'
 import { useEffect, useState } from 'react'
 
 import { useApi } from '../../api/context'
 import type { MetricName } from '../../api/types'
 import { IntradayLineChart, SleepTimeline } from '../../components/Charts'
+import { MetricSelector } from '../../components/MetricSelector'
 import { EmptyState, ErrorState, LoadingState } from '../../components/State'
 import { useAsyncResource } from '../../lib/async'
 import { calendarDateLabel } from '../../lib/data'
@@ -39,18 +41,18 @@ export function PatientDataPage() {
 
   return (
     <section className="page" aria-labelledby="my-data-title">
-      <header className="page-header"><p className="eyebrow">Participant workspace</p><h1 id="my-data-title">My data</h1><p>Your charts use participant-local calendar dates. Missing days remain gaps; a recorded zero remains a recorded value.</p></header>
+      <header className="page-header"><h1 id="my-data-title">My data</h1><p>Your charts use participant-local calendar dates. Missing days remain gaps; a recorded zero remains a recorded value.</p></header>
       {available.status === 'loading' ? <LoadingState label="Loading available personal dates" /> : null}
       {available.status === 'error' ? <ErrorState message={available.error.message} /> : null}
       {available.status === 'ready' && available.data.daily_last_date ? <section className="panel personal-scope"><div><span className="panel-label">Displayed local dates</span><p>Raw detail is only stored for selected dates; daily-only history is stated honestly below.</p></div><PatientRangeControls range={committedRange} onChange={setRange} onValidityChange={setRangeIsValid} bounds={{ first: available.data.daily_first_date, last: available.data.daily_last_date }} /></section> : null}
       <PersonalTrends range={range} availableStatus={available.status} hasAvailableHistory={Boolean(available.status === 'ready' && available.data.daily_last_date)} />
       <section className="panel detail-panel" aria-labelledby="detail-title">
-        <div className="panel-heading"><div><span className="panel-label">Focused day inspector</span><h2 id="detail-title">Stored detail</h2></div><fieldset className="metric-selector"><legend>Detail type</legend>{(['steps', 'heart_rate', 'sleep'] as MetricName[]).map((item) => <label key={item}><input type="radio" name="patient-detail-metric" checked={metric === item} onChange={() => setMetric(item)} />{item === 'heart_rate' ? 'Heart rate' : item[0]?.toUpperCase() + item.slice(1)}</label>)}</fieldset></div>
+        <div className="panel-heading"><div><span className="panel-label">Focused day inspector</span><h2 id="detail-title">Stored detail</h2></div><MetricSelector id="patient-detail-metric" label="Detail type" value={metric} onChange={setMetric} /></div>
         {!range ? <EmptyState title="Choose complete dates">Complete a valid inclusive date range before inspecting stored detail.</EmptyState> : null}
         {detailsCurrent && details.status === 'loading' ? <LoadingState label="Checking stored detail dates" /> : null}
         {detailsCurrent && details.status === 'error' ? <ErrorState message={details.error.message} /> : null}
         {detailsCurrent && details.status === 'ready' && details.data.local_dates.length === 0 ? <EmptyState title="No stored raw detail in this range">Daily-only history has summaries but no reconstructed intraday or sleep-session detail.</EmptyState> : null}
-        {detailsCurrent && details.status === 'ready' && details.data.local_dates.length ? <label className="detail-date-label">Available local date<select value={detailDate ?? ''} onChange={(event) => setDetailDate(event.target.value)}>{details.data.local_dates.map((date) => <option key={date} value={date}>{calendarDateLabel(date)}</option>)}</select></label> : null}
+        {detailsCurrent && details.status === 'ready' && details.data.local_dates.length ? <Select className="detail-date-label" id="patient-detail-date" labelText="Available local date" value={detailDate ?? ''} onChange={(event) => setDetailDate(event.target.value)}>{details.data.local_dates.map((date) => <SelectItem key={date} value={date} text={calendarDateLabel(date)} />)}</Select> : null}
         {metric === 'steps' && steps.key === stepsKey && steps.status === 'loading' ? <LoadingState label="Loading stored step intervals" /> : null}
         {metric === 'steps' && steps.key === stepsKey && steps.status === 'error' ? <ErrorState message={steps.error.message} /> : null}
         {metric === 'steps' && steps.key === stepsKey && steps.status === 'ready' ? <><IntradayLineChart title="Step intervals" unit="steps" originalObservationCount={steps.data.original_observation_count} aggregation={steps.data.aggregation} points={steps.data.rows.map((row) => ({ instant: row.start_time_utc, value: row.count }))} /><DetailTable headers={['UTC start', 'Original offset', 'UTC end', 'Count']} rows={steps.data.rows.map((row) => [formatUtcInstant(row.start_time_utc), formatOffset(row.start_offset_seconds), formatUtcInstant(row.end_time_utc), String(row.count)])} /></> : null}

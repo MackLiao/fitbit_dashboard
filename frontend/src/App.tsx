@@ -1,3 +1,4 @@
+import { Button } from '@carbon/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 
@@ -6,7 +7,9 @@ import { ApiProvider } from './api/context'
 import { createFieldworkApi } from './api/fieldwork'
 import type { CurrentUser, RuntimeConfig } from './api/types'
 import { AppShell } from './components/AppShell'
+import { Fieldmark } from './components/Fieldmark'
 import { ErrorState, LoadingState } from './components/State'
+import { ThemeControl, ThemeProvider } from './design/Theme'
 import { LoginPage } from './pages/auth/LoginPage'
 import { InvitationPage } from './pages/auth/InvitationPage'
 import { PatientContributePage } from './pages/patient/ContributePage'
@@ -124,11 +127,13 @@ function useBrowserPath() {
 function AccessState({ onLogout }: { onLogout: () => void }) {
   return (
     <main className="auth-page">
+      <div className="auth-theme"><ThemeControl id="access-state-theme" /></div>
       <section className="auth-card">
+        <div className="wordmark auth-wordmark"><Fieldmark /> <span>Fieldwork</span></div>
         <p className="eyebrow">Access status</p>
         <h1>No active workspace</h1>
         <p>This account does not currently have an active research, participant, or administration workspace. Ask a study administrator to review access.</p>
-        <button type="button" className="button" onClick={onLogout}>Sign out</button>
+        <Button type="button" onClick={onLogout}>Sign out</Button>
       </section>
     </main>
   )
@@ -178,6 +183,10 @@ function RoutedWorkspace({
 }
 
 export function App() {
+  return <ThemeProvider><FieldworkApp /></ThemeProvider>
+}
+
+function FieldworkApp() {
   const { path, navigate } = useBrowserPath()
   const [runtime, setRuntime] = useState<RuntimeConfig | null>(null)
   const [session, setSession] = useState<CurrentUser | null>(null)

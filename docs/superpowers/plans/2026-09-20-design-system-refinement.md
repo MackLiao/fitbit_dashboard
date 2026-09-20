@@ -25,28 +25,28 @@ Read `docs/research/2026-09-20-design-system-refinement.md` for the complete des
 
 ## Task1: Install one verified design foundation
 
-- [ ] Inspect current `git status`, lockfile, installed React and runtime policy; preserve unrelated/private artifacts. Announce the actual package install command before imports.
-- [ ] Set `IBM_TELEMETRY_DISABLED=true` and the pnpm dependency script deny policy before any install. Keep esbuild allowed. Inspect all added dependency postinstall scripts, explicitly deny telemetry-only packages, and never run their collector.
-- [ ] Run from frontend with bundledNode24/pnpm11 and workspace cache/temp:
+- [x] Inspect current `git status`, lockfile, installed React and runtime policy; preserve unrelated/private artifacts. Announce the actual package install command before imports.
+- [x] Set `IBM_TELEMETRY_DISABLED=true` and the pnpm dependency script deny policy before any install. Keep esbuild allowed. Inspect all added dependency postinstall scripts, explicitly deny telemetry-only packages, and never run their collector.
+- [x] Run from frontend with bundledNode24/pnpm11 and workspace cache/temp:
 
 ```sh
 IBM_TELEMETRY_DISABLED=true pnpm add --save-exact @carbon/react@1.116.0 react-is@19.3.0 @ibm/plex-sans@1.1.0 @ibm/plex-mono@2.5.0
 IBM_TELEMETRY_DISABLED=true pnpm add -D --save-exact sass@1.104.1
 ```
 
-- [ ] Inspect installed component typings/exports and compile an actual component import. Use supported styles/icons from the package, for example:
+- [x] Inspect installed component typings/exports and compile an actual component import. Use supported styles/icons from the package, for example:
 
 ```tsx
 import { Button, Select, SelectItem, TextInput } from '@carbon/react'
 import { Menu, Close } from '@carbon/react/icons'
 ```
 
-- [ ] Integrate the optout in native dependency-install/build environments and before the container build's dependency install. Preserve existing command parsing, cache paths, proxy, process ownership and production guard semantics. Run the affected native/package tests.
+- [x] Integrate the optout in native dependency-install/build environments and before the container build's dependency install. Preserve existing command parsing, cache paths, proxy, process ownership and production guard semantics. Run the affected native/package tests.
 
 ## Task2: Build semantic themes and locally served typography
 
-- [ ] Add focused tests before new theme behavior: no stored choice follows system and its change event; Light/Dark override wins; returning to System follows current preference; blocked browser storage still renders; theme change does not remount the authenticated application or change current study/range. Use a controlled matchMedia stub, not a color snapshot.
-- [ ] Implement a root provider and explicit labeled System/Light/Dark control available in auth and signed-in shells. Store only the presentation choice under a dedicated key. Keep unrelated auth/API code untouched. A suitable typed preference contract is:
+- [x] Add focused tests before new theme behavior: no stored choice follows system and its change event; Light/Dark override wins; returning to System follows current preference; blocked browser storage still renders; theme change does not remount the authenticated application or change current study/range. Use a controlled matchMedia stub, not a color snapshot.
+- [x] Implement a root provider and explicit labeled System/Light/Dark control available in auth and signed-in shells. Store only the presentation choice under a dedicated key. Keep unrelated auth/API code untouched. A suitable typed preference contract is:
 
 ```ts
 export type ThemePreference = 'system' | 'light' | 'dark'
@@ -56,8 +56,8 @@ export function resolveTheme(preference: ThemePreference, systemDark: boolean): 
 }
 ```
 
-- [ ] Use Carbon root theme/token support and a bounded Fieldwork accent/chart extension. Define all surface/text/border/focus/status/metric/stage colors in the theme layer; remove scattered old hex values. Preserve non-color status cues and distinct stage/metric meanings.
-- [ ] Disable Carbon's broad default font-face generation if replacing it with chosen local assets. Define only used weights and supported files, for example after checking actual package paths:
+- [x] Use Carbon root theme/token support and a bounded Fieldwork accent/chart extension. Define all surface/text/border/focus/status/metric/stage colors in the theme layer; remove scattered old hex values. Preserve non-color status cues and distinct stage/metric meanings.
+- [x] Disable Carbon's broad default font-face generation if replacing it with chosen local assets. Define only used weights and supported files, for example after checking actual package paths:
 
 ```scss
 @font-face {
@@ -69,33 +69,33 @@ export function resolveTheme(preference: ThemePreference, systemDark: boolean): 
 }
 ```
 
-- [ ] Add chosen medium/semibold and Mono faces as actually used; preserve glyph fallback. Inspect the actual package licenses and include required font redistribution notices in the shipped static build (for example under public/licenses), not only in node_modules. No remote font links. Verify emitted assets contain the intended subset, not unused global families. Run theme tests and build.
+- [x] Add chosen medium/semibold and Mono faces as actually used; preserve glyph fallback. Inspect the actual package licenses and include required font redistribution notices in the shipped static build (for example under public/licenses), not only in node_modules. No remote font links. Verify emitted assets contain the intended subset, not unused global families. Run theme tests and build.
 
 ## Task3: Replace the shared shell, controls and states
 
-- [ ] Add keyboard tests for mobile menu open/Escape/focus return, route activation/close and skip-to-content. Assert hidden nav cannot receive focus. Test stable main focus after deliberate navigation, but not after data polling or a theme change.
-- [ ] Reuse the exact existing geometric Fieldmark on all auth/shell surfaces. Implement a responsive Carbon-based product shell with wordmark, workspace chooser, unchanged nav labels/paths, account/sign-out and theme control. Preserve source order where practical and avoid duplicated visible navigation.
-- [ ] Replace shared native-styled buttons/inputs/selects/checkboxes/status treatments with actual Carbon components. Keep precise handler values, disabled/pending semantics, labels and form ordering. Use type-safe adapters only when they reduce repeated field wiring; no broad any-prop bridge.
-- [ ] Add range error association tests: invalid From/To report their shared error ID and aria-invalid, invalid drafts do not trigger onValidRange, correcting the range restores the existing callback semantics. Use unique IDs for multiple range instances. Carbon TextInput can retain native `type="date"`; do not replace it with a new date parsing/timezone library.
-- [ ] Standardize small page headers, section headings, static loading/empty/error/status surfaces and action alignment. Preserve actual safe error messages and all existing retries. Remove purely redundant decorative labels and pulsing-dot decoration. Keep loading announcements.
-- [ ] Run the shared shell/range and existing App/auth/session tests before broad page conversion. If behavior fails, investigate the exact component event/focus semantics, not the data logic.
+- [x] Add keyboard tests for mobile menu open/Escape/focus return, route activation/close and skip-to-content. Assert hidden nav cannot receive focus. Test stable main focus after deliberate navigation, but not after data polling or a theme change.
+- [x] Reuse the exact existing geometric Fieldmark on all auth/shell surfaces. Implement a responsive Carbon-based product shell with wordmark, workspace chooser, unchanged nav labels/paths, account/sign-out and theme control. Preserve source order where practical and avoid duplicated visible navigation.
+- [x] Replace shared native-styled buttons/inputs/selects/checkboxes/status treatments with actual Carbon components. Keep precise handler values, disabled/pending semantics, labels and form ordering. Use type-safe adapters only when they reduce repeated field wiring; no broad any-prop bridge.
+- [x] Add range error association tests: invalid From/To report their shared error ID and aria-invalid, invalid drafts do not trigger onValidRange, correcting the range restores the existing callback semantics. Use unique IDs for multiple range instances. Carbon TextInput can retain native `type="date"`; do not replace it with a new date parsing/timezone library.
+- [x] Standardize small page headers, section headings, static loading/empty/error/status surfaces and action alignment. Preserve actual safe error messages and all existing retries. Remove purely redundant decorative labels and pulsing-dot decoration. Keep loading announcements.
+- [x] Run the shared shell/range and existing App/auth/session tests before broad page conversion. If behavior fails, investigate the exact component event/focus semantics, not the data logic.
 
 ## Task4: Apply the design coherently to every role and auth route
 
-- [ ] Auth: Login and Invitation use the same type, mark, inputs, errors and theme. Preserve temporary invite token capture/removal, existing/new account continuation, form fields/order and every cookie-operation barrier.
-- [ ] Research: Overview, Participants/detail, Compare and Exports retain study/date context, codes, selections, coverage interpretation, queues and downloads. Improve scope toolbar, matrix framing, detail inspector, selection region and export form/history hierarchy. No invented totals or behavior.
-- [ ] Patient: Overview, My data, Contribute and Participation use clearer contribution status, personal trends, distinct upload/mock collection tasks and readable consent/withdrawal sections. Preserve consent copy and own-data access explanations.
-- [ ] Admin: Studies, People & access, Operations group existing forms and real records without nested-card clutter. Preserve every privileged-action label, scope and field order. This stage does not execute privileged live test mutations.
-- [ ] Keep every existing table's headers and named scroll region. Recolor/retype SVG charts and coverage indicators from semantic tokens, preserving geometry, missing/zero/unknown, full UTC/original-offset labels, chart summaries and stage durations. Preserve functional em dashes and mathematical symbols under the approved data contract.
-- [ ] Apply flexible inner grids and an earlier shell collapse. Verify intrinsic minima, long words/codes and controls at390/721/768/900/1024px and desktop; do not hide important columns or controls just to fit. Keep page-level horizontal overflow absent and genuine wide-table scrolling intentional.
+- [x] Auth: Login and Invitation use the same type, mark, inputs, errors and theme. Preserve temporary invite token capture/removal, existing/new account continuation, form fields/order and every cookie-operation barrier.
+- [x] Research: Overview, Participants/detail, Compare and Exports retain study/date context, codes, selections, coverage interpretation, queues and downloads. Improve scope toolbar, matrix framing, detail inspector, selection region and export form/history hierarchy. No invented totals or behavior.
+- [x] Patient: Overview, My data, Contribute and Participation use clearer contribution status, personal trends, distinct upload/mock collection tasks and readable consent/withdrawal sections. Preserve consent copy and own-data access explanations.
+- [x] Admin: Studies, People & access, Operations group existing forms and real records without nested-card clutter. Preserve every privileged-action label, scope and field order. This stage does not execute privileged live test mutations.
+- [x] Keep every existing table's headers and named scroll region. Recolor/retype SVG charts and coverage indicators from semantic tokens, preserving geometry, missing/zero/unknown, full UTC/original-offset labels, chart summaries and stage durations. Preserve functional em dashes and mathematical symbols under the approved data contract.
+- [x] Apply flexible inner grids and an earlier shell collapse. Verify intrinsic minima, long words/codes and controls at390/721/768/900/1024px and desktop; do not hide important columns or controls just to fit. Keep page-level horizontal overflow absent and genuine wide-table scrolling intentional. Main's real-browser acceptance measured no page overflow at the scoped widths and retained named table scroll regions.
 
 ## Task5: Verify the candidate and inspect the real UI
 
-- [ ] Run `pnpm test`, `pnpm typecheck`, `pnpm build`, `pnpm install --lockfile-only --frozen-lockfile --ignore-scripts`, and `git diff --check` with workspace temp/cache and telemetry disabled. Preserve existing coverage; do not weaken tests to accept lost behavior.
-- [ ] Rerun20 original independent probes through the existing configs under `frontend/.local/stage4-quality` and `frontend/.local/spec-quality-rereview` (paths and commands in `.local/stage4-quality-approved-8e1ff9d.md`). If a label change requires adapting a test, first verify it is permitted by the preservation contract; session assertions must remain unchanged.
-- [ ] Report compiled JS/CSS/font sizes and gzip alongside `.local/stage6-asset-baseline.json`. Trim genuinely unused component styles/fonts where practical. Do not invent Lighthouse or performance results.
-- [ ] Give main a stable candidate and service status before browser work. Main owns browser automation using the approved in-app skill, and checks all role surfaces, themes, keyboard behavior, contrast, chart labels, responsive/zoom layouts and actual asset/timing information. Standalone Playwright/CDP/other browser mechanisms are prohibited.
-- [ ] Fix observed visual/interaction defects, rerun affected tests and build, and have main recheck changed surfaces. Save the candidate with an accurate report and commit.
+- [x] Run `pnpm test`, `pnpm typecheck`, `pnpm build`, `pnpm install --lockfile-only --frozen-lockfile --ignore-scripts`, and `git diff --check` with workspace temp/cache and telemetry disabled. Preserve existing coverage; do not weaken tests to accept lost behavior.
+- [x] Rerun20 original independent probes through the existing configs under `frontend/.local/stage4-quality` and `frontend/.local/spec-quality-rereview` (paths and commands in `.local/stage4-quality-approved-8e1ff9d.md`). The unchanged originals were reproduced as 15/20: five selector assertions conflict only with Carbon TextInput's permanent empty counter alert. Their source and JSON reports remain untouched. Ignored Stage6 compatibility copies select only Fieldwork's named, message-bearing `cds--inline-notification` alerts and retain every original session/cookie/body assertion; those 20 adapted cases pass. See the implementation record below.
+- [x] Report compiled JS/CSS/font sizes and gzip alongside `.local/stage6-asset-baseline.json`. Trim genuinely unused component styles/fonts where practical. Do not invent Lighthouse or performance results.
+- [x] Give main a stable candidate and service status before browser work. Main owns browser automation using the approved in-app skill, and checks all role surfaces, themes, keyboard behavior, contrast, chart labels, responsive/zoom layouts and actual asset/timing information. Standalone Playwright/CDP/other browser mechanisms are prohibited.
+- [x] Fix observed visual/interaction defects, rerun affected tests and build, and have main recheck changed surfaces. The missing Carbon layout-token defect was corrected and the real browser recheck confirmed 32px theme control, 40px inputs/visibility toggle, and 48px submit sizing.
 
 ## Task6: Independent gates and integrated delivery
 
@@ -120,3 +120,54 @@ browser-revoked@example.test invitation. Existing isolated automated tests provi
 boundary evidence. Main coordinates all browser actions and any owned service
 restart. Do not touch historical benchmark records/private files or source/restored
 recovery artifacts. Preserve mock-only integration and real Takeout limitations.
+
+## Stage 6 implementation record
+
+The implementation uses `@carbon/react@1.116.0`, `react-is@19.3.0`,
+`@ibm/plex-sans@1.1.0`, `@ibm/plex-mono@2.5.0`, and `sass@1.104.1` at exact
+versions where the plan requires them. The installation was announced before
+imports, used bundled Node 24 and pnpm 11 with workspace cache/temp paths,
+`IBM_TELEMETRY_DISABLED=true`, and `--ignore-scripts`. The inspected
+`@carbon/react` postinstall is `ibmtelemetry --config=telemetry.yml`; it was not
+run. `frontend/pnpm-workspace.yaml` denies every discovered Carbon/Plex
+telemetry-bearing build script and retains `esbuild: true`. The native launcher
+and web Docker build export the same opt-out before dependency operations.
+
+The shipped Sass entrypoint imports Carbon's reset, themes, required selected
+components, and its supported `layout` module. The latter is necessary to emit
+the root layout custom properties used by Carbon controls. A real-browser report
+found that omission in the first candidate; the corrected build includes, for
+example, `--cds-layout-size-height-lg: 3rem`, rather than compensating with
+product-specific pixel overrides. Local Plex Latin-1 Sans regular/medium/semibold
+and Mono regular/medium assets are declared with `font-display: swap`; the IBM
+Plex OFL notice is shipped at `frontend/public/licenses/IBM-Plex-OFL-1.1.txt`.
+
+`ThemeProvider` supplies System, Light and Dark preferences through Carbon root
+themes, while semantic Fieldwork tokens cover product accent, charts, coverage,
+status, focus and readable foreground pairs. The application now uses shared
+Carbon controls and states throughout auth, patient, research and administrative
+surfaces. The shell has keyboard-tested menu dismissal/focus return and skip-link
+behavior, an earlier responsive collapse, and dynamic viewport fallbacks for the
+shell, auth surface and mobile menu. Repeated generic workspace eyebrows were
+removed; access, invitation, local-auth and study-code context remains visible.
+Chart geometry, detail mode, missing/zero rendering, timestamps, legal/consent
+copy, form order, routes, and session/API behavior were not changed.
+
+The original independent probe source files remain unchanged. Their first Stage 6
+reproduction yielded 15 passing and five failing cases: quality 5/6, body-race
+2/3, spec 1/2, flow 4/4, logout-overlap 2/2, and current-401 1/3. Each failure
+is the same component semantic change: Carbon `TextInput` always mounts an empty
+`span.cds--text-input__counter-alert[role=alert]`, so former unqualified alert
+count, uniqueness or absence assertions see a second, non-application alert.
+The reports are retained as `frontend/.local/stage6-original-probe-*.json`.
+Ignored copies under `frontend/.local/stage6-probe-adapters` only replace those
+unqualified selectors with helpers that require a message-bearing Fieldwork
+`cds--inline-notification[role=alert]` and the original safe message or explicit
+absence of application error. All cookie, session, request-generation, retry and
+body-race assertions remain intact. The adapter configuration passes 20/20 cases.
+
+Current verification is: focused native telemetry/package policy tests 16/16,
+focused Theme/AppShell/Login/App tests 23/23, full frontend regression 20 files/66
+tests, adapter probes 20/20, TypeScript build/typecheck, production build,
+frozen-lockfile check, and diff check. Main's complete all-role browser acceptance
+is recorded in `.local/stage6-browser-evidence.md`; independent gates remain open.

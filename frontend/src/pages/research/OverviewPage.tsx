@@ -1,8 +1,10 @@
+import { Button } from '@carbon/react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useApi } from '../../api/context'
 import type { MetricName } from '../../api/types'
 import { CoverageMatrix } from '../../components/CoverageMatrix'
+import { MetricSelector } from '../../components/MetricSelector'
 import { EmptyState, ErrorState, LoadingState } from '../../components/State'
 import { useAsyncResource } from '../../lib/async'
 import { calendarDayCount } from '../../lib/data'
@@ -66,7 +68,7 @@ export function ResearchOverviewPage({
       <section className="panel matrix-panel" aria-labelledby="coverage-title">
         <div className="panel-heading">
           <div><span className="panel-label">Current record availability</span><h2 id="coverage-title">Coverage matrix</h2></div>
-          <fieldset className="metric-selector"><legend>Metric</legend>{(['steps', 'heart_rate', 'sleep'] as MetricName[]).map((name) => <label key={name}><input type="radio" name="coverage-metric" checked={metric === name} onChange={() => setMetric(name)} />{name === 'heart_rate' ? 'Heart rate' : name[0]?.toUpperCase() + name.slice(1)}</label>)}</fieldset>
+          <MetricSelector id="coverage-metric" label="Metric" value={metric} onChange={setMetric} />
         </div>
         <div className="coverage-legend" aria-label="Coverage legend"><span><i className="coverage-cell coverage-raw" />Stored raw detail</span><span><i className="coverage-cell coverage-daily" />Daily summary only</span><span><i className="coverage-cell coverage-none" />No stored observation</span></div>
         {participants.status === 'ready' && participants.data.length === 0 ? <EmptyState title="No authorized participants">This study has no currently eligible, actively sharing participants.</EmptyState> : null}
@@ -74,7 +76,7 @@ export function ResearchOverviewPage({
         {coverageCurrent && coverage.status === 'loading' ? <LoadingState label="Loading coverage" /> : null}
         {coverageCurrent && coverage.status === 'error' ? <ErrorState message={coverage.error.message} /> : null}
         {coverageCurrent && coverage.status === 'ready' && range ? <CoverageMatrix rows={coverage.data} metric={metric} startDate={range.startDate} endDate={range.endDate} onParticipant={onOpenParticipant} /> : null}
-        {pageCount > 1 ? <div className="pagination"><span>Rows {page * rowLimit + 1}–{Math.min((page + 1) * rowLimit, allParticipants.length)} of {allParticipants.length}. Move between row pages while keeping the selected date range.</span><button type="button" className="button button-secondary" disabled={page === 0} onClick={() => setPage((current) => current - 1)}>Previous rows</button><button type="button" className="button button-secondary" disabled={page >= pageCount - 1} onClick={() => setPage((current) => current + 1)}>Next rows</button></div> : null}
+        {pageCount > 1 ? <div className="pagination"><span>Rows {page * rowLimit + 1}–{Math.min((page + 1) * rowLimit, allParticipants.length)} of {allParticipants.length}. Move between row pages while keeping the selected date range.</span><Button type="button" kind="secondary" size="sm" disabled={page === 0} onClick={() => setPage((current) => current - 1)}>Previous rows</Button><Button type="button" kind="secondary" size="sm" disabled={page >= pageCount - 1} onClick={() => setPage((current) => current + 1)}>Next rows</Button></div> : null}
       </section>
     </section>
   )

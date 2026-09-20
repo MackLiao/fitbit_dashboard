@@ -319,7 +319,13 @@ export function IntradayLineChart({
 }
 
 const sleepColors: Record<string, string> = {
-  awake: '#bf8543', deep: '#1d5b57', light: '#8eb2a1', rem: '#627b94', asleep: '#4d887d', restless: '#c19e70', unknown: '#a7ada6',
+  awake: 'var(--fw-stage-awake)',
+  deep: 'var(--fw-stage-deep)',
+  light: 'var(--fw-stage-light)',
+  rem: 'var(--fw-stage-rem)',
+  asleep: 'var(--fw-stage-asleep)',
+  restless: 'var(--fw-stage-restless)',
+  unknown: 'var(--fw-stage-unknown)',
 }
 
 type PositionedStage = SleepStage & { left: number; width: number; durationPercent: number }

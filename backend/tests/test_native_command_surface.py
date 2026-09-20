@@ -68,6 +68,10 @@ def test_native_command_preflights_new_api_and_web_ports_and_rechecks_identity()
     assert '--config.store-dir="$CACHE_DIR/pnpm-store" test' in command_source
     assert '--config.store-dir="$CACHE_DIR/pnpm-store" typecheck' in command_source
     assert '--config.store-dir="$CACHE_DIR/pnpm-store" build' in command_source
+    assert "export IBM_TELEMETRY_DISABLED=true" in command_source
+    assert command_source.index("export IBM_TELEMETRY_DISABLED=true") < command_source.index(
+        '"$PNPM_BIN" --dir "$ROOT/frontend" --store-dir "$CACHE_DIR/pnpm-store" install'
+    )
 
 
 def _write_postgres_log_harness(tmp_path: Path) -> tuple[Path, Path, Path]:

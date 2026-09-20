@@ -1,6 +1,7 @@
 FROM node:24-bookworm-slim AS build
 
 WORKDIR /build
+ENV IBM_TELEMETRY_DISABLED=true
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN corepack enable && pnpm install --frozen-lockfile
 COPY frontend ./

@@ -126,7 +126,10 @@ describe('App session routing', () => {
     await screen.findByRole('heading', { name: 'Accept your invitation' })
     await userEvent.setup().click(screen.getByRole('button', { name: 'Accept invitation' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('incomplete or has already been removed')
+    const message = await screen.findByText('This invitation link is incomplete or has already been removed from this page.')
+    const alert = message.closest('[role="alert"]')
+    expect(alert).not.toBeNull()
+    expect(alert).toHaveTextContent('incomplete or has already been removed')
     expect(fetch).toHaveBeenCalledWith('/api/invitations/accept', expect.anything())
   })
 
@@ -221,7 +224,10 @@ describe('App session routing', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Sign out' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Sign-out could not be confirmed')
+    const message = await screen.findByText(/Sign-out could not be confirmed/)
+    const alert = message.closest('[role="alert"]')
+    expect(alert).not.toBeNull()
+    expect(alert).toHaveTextContent('Sign-out could not be confirmed')
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Retry sign out' }))
 
@@ -341,7 +347,10 @@ describe('App session routing', () => {
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Confirming sign-out')
+    const message = screen.getByText('Confirming sign-out with the server before another account can sign in.')
+    const alert = message.closest('[role="alert"]')
+    expect(alert).not.toBeNull()
+    expect(alert).toHaveTextContent('Confirming sign-out')
     expect(screen.queryByRole('button', { name: 'Accept invitation' })).not.toBeInTheDocument()
     expect(acceptInvitation).not.toHaveBeenCalled()
     await act(async () => { resolveLogout?.(new Response(null, { status: 204 })) })
@@ -376,11 +385,14 @@ describe('App session routing', () => {
     await user.click(await screen.findByRole('button', { name: 'Accept invitation' }))
     await waitFor(() => expect(bodyRead).toHaveBeenCalledOnce())
     await user.click(screen.getByRole('button', { name: 'Sign out' }))
-    expect(screen.getByRole('alert')).toHaveTextContent('Confirming sign-out')
+    const message = screen.getByText('Confirming sign-out with the server before another account can sign in.')
+    const alert = message.closest('[role="alert"]')
+    expect(alert).not.toBeNull()
+    expect(alert).toHaveTextContent('Confirming sign-out')
 
     await act(async () => { refresh.finish(oldUser) })
     expect(screen.queryByRole('navigation', { name: 'Research workspace' })).not.toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('Confirming sign-out')
+    expect(alert).toHaveTextContent('Confirming sign-out')
     await act(async () => { logout.resolve(new Response(null, { status: 204 })) })
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeVisible()
     expect(screen.queryByRole('navigation', { name: 'Research workspace' })).not.toBeInTheDocument()

@@ -197,9 +197,80 @@ This host had no Caddy executable and no Docker Compose plugin. No container
 image was built or pulled, no container was run, and no HTTPS or PostgreSQL 16
 recovery result is claimed. No tooling was installed to change that limitation.
 
+## Stage 6 frontend design candidate
+
+The Stage 6 candidate adds official Carbon React 1.116.0, React-is 19.3.0,
+local IBM Plex Sans/Mono assets, and Sass 1.104.1. The initial dependency add
+was announced before imports and ran with bundled Node 24/pnpm 11, workspace
+cache/temp paths, `IBM_TELEMETRY_DISABLED=true`, and `--ignore-scripts`. The
+installed Carbon postinstall was inspected as `ibmtelemetry --config=telemetry.yml`
+and did not run. `frontend/pnpm-workspace.yaml` explicitly denies the discovered
+Carbon/Plex telemetry build scripts while retaining `esbuild`; the native launcher
+and `deploy/Dockerfile.web` export the same opt-out before frontend dependency
+operations. Focused static native/package-policy tests passed 16/16.
+
+The application has a System/Light/Dark Carbon root theme, local Plex faces with
+the shipped IBM Plex OFL notice, shared Carbon controls/status surfaces, and a
+responsive shell across auth, patient, research, and administrative routes.
+Routes, form order, consent/retention text, session/API logic, chart geometry,
+missing/zero behavior, time metadata, and denominators were preserved. The first
+browser candidate omitted Carbon's layout Sass module and therefore left control
+layout custom properties unset. The correction imports Carbon's supported layout
+module rather than adding local size overrides. After rebuild, main's browser
+recheck measured a 32px theme control, 40px email/password fields and password
+visibility control, and a 48px submit control with expected padding.
+
+The final source checks for this candidate passed:
+
+- `pnpm test`: 20 files, 66 tests.
+- `pnpm typecheck` and `pnpm build` with telemetry disabled and workspace temp/cache.
+- `pnpm install --lockfile-only --frozen-lockfile --ignore-scripts`: passed.
+- `git diff --check`: passed.
+- Focused Theme/AppShell/Login/App regression: 23/23; focused native
+  telemetry/package-policy tests: 16/16.
+
+The unchanged 20 independent session/invitation probe sources were reproduced
+through their original configurations. Fifteen passed. The five failures were
+only former unqualified `role=alert` assumptions: Carbon TextInput permanently
+adds an empty counter announcement, so one count assertion, two unique-alert
+queries, and two absence assertions now see a non-application alert. The original
+sources and JSON reports under `frontend/.local/stage6-original-probe-*.json`
+remain untouched. Ignored Stage 6 compatibility copies use a narrow helper that
+requires the actual message-bearing Fieldwork Carbon inline notification and
+preserves all original session, cookie, retry, request-generation, and body-race
+assertions. Those adapted cases pass 20/20. This does not claim that the
+unchanged originals pass and did not change application auth/session behavior.
+
+The pre-refactor asset baseline in `.local/stage6-asset-baseline.json` was
+341,487 bytes JavaScript (99,878 gzip) and 23,651 bytes CSS (5,929 gzip). The
+current production build emits 449,785 bytes JavaScript (133,442 gzip) and
+300,699 bytes CSS (34,395 gzip), plus five local Plex files totaling 100,616
+bytes (100,756 gzip). The increase is recorded as the cost of selected Carbon
+component/theme/layout CSS and the design foundation; it is not a performance or
+Lighthouse claim.
+
+Main completed the Stage 6 browser acceptance in the established controlled
+browser and recorded the full method/evidence at `.local/stage6-browser-evidence.md`.
+It exercised Sign in, incomplete invitation, all four research pages, all four
+patient pages, Studies, People & access and Operations in both themes. The scoped
+viewport checks at 390/721/768/900/1024px found no page-level horizontal overflow;
+real wide tables retained named keyboard-focusable scroll regions. The menu Escape,
+navigation focus, skip link, theme/range persistence, chart labels and date-error
+association were also observed. The final fixes were verified in-browser: the
+sidebar nav follows its Select, metric labels do not wrap, and the export selected
+date label/value uses two rows with a 6px gap. Sampled solid-background visible
+text contrast pairs included dark daily coverage 4.686:1, raw detail/white-teal
+5.473:1, and light tertiary blue/gray 4.548:1. These scoped measurements are not
+a complete accessibility certification.
+
+The available browser binding did not expose Lighthouse, actual 200% zoom, OS
+color-scheme/reduced-motion emulation, or live Google/Takeout checks. None was
+claimed or bypassed. The browser rehearsal used the documented native instance,
+whose data includes a historical March 9 test upload; it is not evidence of a
+fresh final seed. The rejected BROWSER-QA access mutations remained unexecuted.
+
 ## Pending evidence
 
-- Complete independent Stage 5 specification and quality reviews, then integrate
-  and verify the final root runtime.
-- Capture freshly inspected final-root browser screenshots. Do not substitute
-  historical or padded captures for that evidence.
+- Complete the Stage 6 independent specification and quality reviews, then the
+  planned root integration and fresh runtime acceptance.
+- No container image, HTTPS, or PostgreSQL 16 recovery result is claimed.
