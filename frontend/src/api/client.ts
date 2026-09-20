@@ -13,8 +13,12 @@ type ClientOptions = {
   onUnauthorized?: () => void
 }
 
-type ValidationIssue = { loc?: unknown; msg?: unknown }
+type ValidationIssue = { loc?: unknown; msg?: unknown; type?: unknown }
 type ResponseSnapshot = { response: Response; requestToken: string | null; requestGeneration: number }
+
+export const INVITATION_PASSWORD_VALIDATION_CODE = 'invitation_password_invalid'
+const invitationPasswordDetail = 'A new invited account requires a password of at least 12 characters.'
+const invitationPasswordIssueTypes = new Set(['string_too_short', 'string_too_long'])
 
 export class ApiError extends Error {
   readonly status: number
@@ -41,6 +45,29 @@ function toApiPath(path: string, query?: Query): string {
 
 function isCsrfExempt(path: string): boolean {
   return path === '/auth/login' || path === '/invitations/accept'
+}
+
+function isInvitationPasswordValidation(payload: unknown): boolean {
+  if (typeof payload !== 'object' || payload === null) return false
+  const detail = (payload as { detail?: unknown }).detail
+  if (detail === invitationPasswordDetail) return true
+  if (!Array.isArray(detail)) return false
+  return detail.some((issue) => {
+    if (typeof issue !== 'object' || issue === null) return false
+    const { loc, type } = issue as ValidationIssue
+    return typeof type === 'string'
+      && invitationPasswordIssueTypes.has(type)
+      && Array.isArray(loc)
+      && loc.length === 2
+      && loc[0] === 'body'
+      && loc[1] === 'password'
+  })
+}
+
+function safeErrorCode(path: string, status: number, payload: unknown): string | null {
+  return status === 422 && path === '/invitations/accept' && isInvitationPasswordValidation(payload)
+    ? INVITATION_PASSWORD_VALIDATION_CODE
+    : null
 }
 
 function safeMessage(status: number, payload: unknown): string {
@@ -214,6 +241,6 @@ export class ApiClient {
       : response.status === 401 && path === '/invitations/accept'
         ? 'Sign in or enter the existing account password to accept this invitation.'
         : safeMessage(response.status, payload)
-    throw new ApiError(response.status, message)
+    throw new ApiError(response.status, message, safeErrorCode(path, response.status, payload))
   }
 }

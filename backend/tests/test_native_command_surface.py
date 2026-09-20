@@ -65,12 +65,12 @@ def test_native_command_preflights_new_api_and_web_ports_and_rechecks_identity()
     assert "assert_owned_service_after_readiness api" in command_source
     assert "assert_owned_service_after_readiness web" in command_source
     assert "assert-loopback-port" in command_source
-    assert '--config.store-dir="$CACHE_DIR/pnpm-store" test' in command_source
-    assert '--config.store-dir="$CACHE_DIR/pnpm-store" typecheck' in command_source
-    assert '--config.store-dir="$CACHE_DIR/pnpm-store" build' in command_source
+    assert '--config.store-dir="$PNPM_STORE_DIR" test' in command_source
+    assert '--config.store-dir="$PNPM_STORE_DIR" typecheck' in command_source
+    assert '--config.store-dir="$PNPM_STORE_DIR" build' in command_source
     assert "export IBM_TELEMETRY_DISABLED=true" in command_source
     assert command_source.index("export IBM_TELEMETRY_DISABLED=true") < command_source.index(
-        '"$PNPM_BIN" --dir "$ROOT/frontend" --store-dir "$CACHE_DIR/pnpm-store" install'
+        '"$PNPM_BIN" --dir "$ROOT/frontend" --store-dir "$PNPM_STORE_DIR" install'
     )
 
 

@@ -2,16 +2,25 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
-import { ApiError } from '../../api/client'
+import { ApiError, INVITATION_PASSWORD_VALIDATION_CODE } from '../../api/client'
 import { ThemeProvider } from '../../design/Theme'
 
 import { InvitationPage } from './InvitationPage'
 
 describe('InvitationPage', () => {
-  it('associates a new-account password validation failure with the password field', async () => {
+  it('associates a classified new-account password validation failure with the password field', async () => {
     const user = userEvent.setup()
     const message = 'A new invited account requires a password of at least 12 characters.'
-    render(<ThemeProvider><InvitationPage token="synthetic-token" signedIn={false} onAccept={vi.fn().mockRejectedValue(new ApiError(422, message))} onSignIn={vi.fn()} /></ThemeProvider>)
+    render(
+      <ThemeProvider>
+        <InvitationPage
+          token="synthetic-token"
+          signedIn={false}
+          onAccept={vi.fn().mockRejectedValue(new ApiError(422, message, INVITATION_PASSWORD_VALIDATION_CODE))}
+          onSignIn={vi.fn()}
+        />
+      </ThemeProvider>,
+    )
 
     const password = screen.getByLabelText(/Password/, { selector: 'input' })
     await user.type(password, 'short')

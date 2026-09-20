@@ -57,6 +57,81 @@ describe('ApiClient', () => {
     })
   })
 
+  it('assigns a bounded code to the controlled new-account invitation password response', async () => {
+    const client = new ApiClient({
+      fetchImpl: vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: 'A new invited account requires a password of at least 12 characters.',
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    })
+
+    await expect(client.post('/invitations/accept', { token: 'synthetic-token', password: null })).rejects.toMatchObject({
+      status: 422,
+      code: 'invitation_password_invalid',
+      message: 'Please correct the highlighted fields and try again.',
+    })
+  })
+
+  it('assigns the invitation password code only to known password validation shapes', async () => {
+    const client = new ApiClient({
+      fetchImpl: vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: [{
+              type: 'string_too_long',
+              loc: ['body', 'password'],
+              msg: 'String should have at most 256 characters',
+              input: 'not-for-ui',
+            }],
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    })
+
+    await expect(client.post('/invitations/accept', { token: 'synthetic-token', password: 'x'.repeat(257) })).rejects.toMatchObject({
+      status: 422,
+      code: 'invitation_password_invalid',
+      message: 'Please correct the highlighted fields and try again.',
+    })
+
+    const unrelated = new ApiClient({
+      fetchImpl: vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: [{ type: 'string_too_short', loc: ['body', 'token'], msg: 'String too short' }],
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    })
+    await expect(unrelated.post('/invitations/accept', { token: '', password: 'valid-password' })).rejects.toMatchObject({
+      status: 422,
+      code: null,
+      message: 'Please correct the highlighted fields and try again.',
+    })
+
+    const malformedType = new ApiClient({
+      fetchImpl: vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: [{ type: ['string_too_short'], loc: ['body', 'password'], msg: 'Malformed validation type' }],
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    })
+    await expect(malformedType.post('/invitations/accept', { token: 'synthetic-token', password: 'short' })).rejects.toMatchObject({
+      status: 422,
+      code: null,
+      message: 'Please correct the highlighted fields and try again.',
+    })
+  })
+
   it('clears session state after a rejected authenticated request', async () => {
     const onUnauthorized = vi.fn()
     const client = new ApiClient({

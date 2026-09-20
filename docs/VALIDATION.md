@@ -330,6 +330,102 @@ command logs reside under `.local/stage6-spec-approved-cadb114` and
 `.local/stage6-quality-review-cadb114` in the isolated build worktree. Later fresh
 main-checkout evidence will have its own root `.local` paths.
 
+## Integrated correction evidence after `d8eebed`
+
+This records the bounded local correction of the two final integrated-review
+findings. It is not final root integration, runtime acceptance, or an approval
+claim.
+
+### Native runtime environment boundary
+
+The preserved review source and red output remain unchanged at
+`.local/final-integrated-review-d8eebed/probe-native-environment.py` and its
+adjacent JSON/JSONL files. A copied run in
+`.local/integration-corrections-d8eebed-probe-native-environment.py` reproduced
+the reported pre-correction condition: bootstrap and start capture children did
+not receive temporary or XDG cache/data/state settings, and Python selected the
+system temporary candidates first.
+
+`scripts/fieldwork` now creates and validates private temporary, XDG
+cache/data/state, pnpm home/store/cache/state, and uv cache paths before every
+mutating command's dependency or service child is reached. It exports `TMPDIR`,
+`TEMP`, `TMP`, the applicable XDG write locations, pnpm configuration aliases,
+and uv locations at that boundary. The telemetry opt-out remains before those
+children. `initialize_status_paths` does not call this export helper, so `status`
+remains read-only. `XDG_CONFIG_HOME` is deliberately left inherited: it is a
+configuration/policy discovery path, rather than an owned write location.
+
+The new capture-only regression
+`backend/tests/test_native_environment.py` sources the actual launcher into a
+relocated checkout with spaces, replaces installers, database work, readiness,
+and service programs with disposable capture children, and invokes `bootstrap`,
+`start`, and `test`. It supplies hostile inherited temporary, XDG write, pnpm,
+and uv variables. It observed 4 bootstrap, 3 start, and 8 test/dependency child
+boundaries. Every child received the private write paths and telemetry opt-out;
+Python's first temporary candidate was the private `TMPDIR`; the private
+directories were non-symlinked mode `0700`; and the inherited external root was
+never created. The same assertion confirms that inherited `XDG_CONFIG_HOME`
+remains available.
+
+`PYTHONDONTWRITEBYTECODE=1 backend/.venv/bin/python -m pytest
+backend/tests/test_native_environment.py backend/tests/test_native_command_surface.py -q`
+passed **16/16** in 9.35 seconds. This command required the local macOS sandbox
+exception only to inspect the suite's disposable `time.sleep` lock child; it did
+not start Fieldwork services or touch application data. `bash -n
+scripts/fieldwork`, `ruff format --check .` (68 files), and `ruff check .` also
+passed. A real pnpm configuration read with inherited configuration discovery
+and explicit owned cache/state/store settings resolved `cache-dir`, `state-dir`,
+and `store-dir` respectively to
+`.local/integration-corrections-d8eebed/pnpm-config-check/{cache,state,store}`.
+It performed no installation.
+
+### Invitation-password client boundary
+
+`ApiClient` now attaches the fixed internal code
+`invitation_password_invalid` only to `/invitations/accept` HTTP 422 responses
+with either the exact controlled domain detail from
+`backend/app/api/invitations.py` or a Pydantic validation issue whose `type` is
+`string_too_short` or `string_too_long` and whose location is exactly
+`["body", "password"]`. The payload itself is not carried to the page or shown
+to the user. `InvitationPage` uses that code for an unauthenticated new-account
+password association, retains the established invitation-specific 401 behavior,
+and keeps token, network, signed-in, and account-state failures at form level.
+
+`frontend/src/api/client.test.ts` covers the exact domain response, the schema
+maximum-length response, and a token-shaped negative control. The new
+`frontend/src/pages/auth/InvitationPage.http.test.tsx` exercises the actual
+`ApiClient → createFieldworkApi → InvitationPage` chain for missing and short
+new-account passwords, the existing-account 401, token 422, inactive-account
+403, signed-in 422, and a transport rejection. It confirms generic safe text,
+password field association only where appropriate, request body/credentials, and
+the unchanged invitation 401/session behavior.
+
+The original review probe is unchanged at
+`frontend/.local/final-integrated-review-d8eebed/invitation-http.probe.tsx`.
+Its copied actual-client run plus a classified version of the old direct
+auth/upload fixture pass **7/7** in
+`frontend/.local/integration-corrections-d8eebed/`. The untouched original
+`frontend/.local/stage6-spec-review/auth-upload.probe.tsx` remains **2 passed,
+1 failed** because its remaining test constructs an unclassified direct
+`new ApiError(422, safeMessage)` state that the real client cannot produce. No
+message-matching compatibility branch was added to make that obsolete fixture
+pass. The unaffected original invitation guidance probe passed **1/1**.
+
+### Current bounded gate
+
+With Node 24/pnpm 11 and all temporary/cache/state writes directed to
+`.local/integration-corrections-d8eebed/frontend-full` while preserving config
+discovery, the shipping frontend gate passed: `pnpm test` **22 files, 81 tests**;
+`pnpm typecheck`; and `pnpm build` (972 modules, 451.13 kB JavaScript and
+301.06 kB CSS before gzip). The unchanged accepted Stage 6 compatibility copies
+in `frontend/.local/stage6-probe-adapters` passed **20/20**. Carbon emitted its
+existing feature-flag notice during frontend tests; it was not a test failure.
+
+No application service, database, seed, private data, browser, invitation, or
+access mutation ran for this correction. No dependency installation ran. A fresh
+root integration, native launcher acceptance, full backend/application gate, and
+the already-planned final review remain separate work.
+
 ## Pending evidence
 
 - Fresh integrated review, then planned root integration and fresh runtime acceptance.

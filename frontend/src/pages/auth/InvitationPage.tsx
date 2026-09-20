@@ -2,14 +2,14 @@ import { Button, InlineNotification, PasswordInput } from '@carbon/react'
 import { useId, useState } from 'react'
 import type { FormEvent } from 'react'
 
-import { ApiError } from '../../api/client'
+import { ApiError, INVITATION_PASSWORD_VALIDATION_CODE } from '../../api/client'
 import { Fieldmark } from '../../components/Fieldmark'
 import { ThemeControl } from '../../design/Theme'
 import type { InvitationAcceptance } from '../../api/types'
 
 function isUnauthenticatedPasswordError(reason: unknown, signedIn: boolean): boolean {
   if (signedIn || !(reason instanceof ApiError)) return false
-  return (reason.status === 422 && /\bpassword\b/i.test(reason.message))
+  return reason.code === INVITATION_PASSWORD_VALIDATION_CODE
     || (reason.status === 401 && reason.message === 'Sign in or enter the existing account password to accept this invitation.')
 }
 

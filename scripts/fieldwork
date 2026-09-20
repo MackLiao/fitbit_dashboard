@@ -114,6 +114,13 @@ set_runtime_paths() {
   CACHE_DIR="$LOCAL_ROOT/cache"
   TMP_DIR="$LOCAL_ROOT/tmp"
   VENV_DIR="$LOCAL_ROOT/venv"
+  XDG_CACHE_DIR="$CACHE_DIR/xdg-cache"
+  XDG_DATA_DIR="$STATE_DIR/xdg-data"
+  XDG_STATE_DIR="$STATE_DIR/xdg-state"
+  PNPM_HOME_DIR="$STATE_DIR/pnpm-home"
+  PNPM_STORE_DIR="$CACHE_DIR/pnpm-store"
+  PNPM_CACHE_DIR="$CACHE_DIR/pnpm-cache"
+  PNPM_STATE_DIR="$STATE_DIR/pnpm-state"
   PGDATA="$LOCAL_ROOT/postgres"
   PRIVATE_ROOT="$LOCAL_ROOT/private-data"
   BACKUP_ROOT="$LOCAL_ROOT/backups"
@@ -121,6 +128,26 @@ set_runtime_paths() {
   RUNTIME_ENV="$STATE_DIR/runtime.env"
   RUNTIME_HELPER="$ROOT/scripts/runtime.py"
   BACKUP_HELPER="$ROOT/scripts/backup.py"
+}
+
+configure_private_runtime_environment() {
+  # Child tools must not inherit host temporary or package-manager state paths.
+  # These locations have already passed the runtime root's symlink checks.
+  export TMPDIR="$TMP_DIR"
+  export TEMP="$TMP_DIR"
+  export TMP="$TMP_DIR"
+  export XDG_CACHE_HOME="$XDG_CACHE_DIR"
+  export XDG_DATA_HOME="$XDG_DATA_DIR"
+  export XDG_STATE_HOME="$XDG_STATE_DIR"
+  export PNPM_HOME="$PNPM_HOME_DIR"
+  export PNPM_CONFIG_STORE_DIR="$PNPM_STORE_DIR"
+  export PNPM_CONFIG_CACHE_DIR="$PNPM_CACHE_DIR"
+  export PNPM_CONFIG_STATE_DIR="$PNPM_STATE_DIR"
+  export pnpm_config_store_dir="$PNPM_STORE_DIR"
+  export pnpm_config_cache_dir="$PNPM_CACHE_DIR"
+  export pnpm_config_state_dir="$PNPM_STATE_DIR"
+  export UV_CACHE_DIR="$CACHE_DIR/uv"
+  export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
 }
 
 initialize_paths() {
@@ -131,9 +158,13 @@ initialize_paths() {
   local private_directory
   for private_directory in \
     "$STATE_DIR" "$METADATA_DIR" "$LOG_DIR" "$CACHE_DIR" "$TMP_DIR" \
-    "$VENV_DIR" "$PGDATA" "$PRIVATE_ROOT" "$BACKUP_ROOT" "$RESTORE_ROOT"; do
+    "$VENV_DIR" "$XDG_CACHE_DIR" "$XDG_DATA_DIR" "$XDG_STATE_DIR" \
+    "$PNPM_HOME_DIR" "$PNPM_STORE_DIR" "$PNPM_CACHE_DIR" \
+    "$PNPM_STATE_DIR" "$CACHE_DIR/uv" "$PGDATA" "$PRIVATE_ROOT" "$BACKUP_ROOT" \
+    "$RESTORE_ROOT"; do
     ensure_private_directory "$private_directory" "a private runtime directory"
   done
+  configure_private_runtime_environment
   validate_port "$PG_PORT"
   validate_port "$API_PORT"
   validate_port "$WEB_PORT"
@@ -439,13 +470,13 @@ sync_dependencies() {
   resolve_python
   resolve_uv
   resolve_node
-  export UV_CACHE_DIR="$CACHE_DIR/uv"
-  export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
   ensure_private_directory "$CACHE_DIR/uv" "the uv cache directory"
-  ensure_private_directory "$CACHE_DIR/pnpm-store" "the pnpm cache directory"
+  ensure_private_directory "$PNPM_STORE_DIR" "the pnpm store directory"
+  ensure_private_directory "$PNPM_CACHE_DIR" "the pnpm cache directory"
+  ensure_private_directory "$PNPM_STATE_DIR" "the pnpm state directory"
   "$UV_BIN" sync --frozen --project "$ROOT/backend" --python "$PYTHON_BIN"
   PATH="$(dirname "$NODE_BIN"):$PATH" \
-    "$PNPM_BIN" --dir "$ROOT/frontend" --store-dir "$CACHE_DIR/pnpm-store" install --frozen-lockfile
+    "$PNPM_BIN" --dir "$ROOT/frontend" --store-dir "$PNPM_STORE_DIR" install --frozen-lockfile
 }
 
 bootstrap() {
@@ -558,7 +589,6 @@ run_tests() {
   ensure_test_database
   write_runtime_env
   load_runtime_env
-  export TMPDIR="$TMP_DIR"
   ensure_private_directory "$LOCAL_ROOT/pytest" "the pytest temporary directory"
   ensure_private_directory "$LOCAL_ROOT/test-private-data" "the test private data directory"
   export TEST_DATABASE_URL="postgresql+psycopg://${APP_DB_ROLE}@${LOOPBACK_HOST}:${PG_PORT}/${TEST_DB_NAME}"
@@ -576,11 +606,11 @@ run_tests() {
   run_backend_tool ruff format --check .
   run_backend_tool ruff check .
   PATH="$(dirname "$NODE_BIN"):$PATH" \
-    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$CACHE_DIR/pnpm-store" test
+    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$PNPM_STORE_DIR" test
   PATH="$(dirname "$NODE_BIN"):$PATH" \
-    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$CACHE_DIR/pnpm-store" typecheck
+    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$PNPM_STORE_DIR" typecheck
   PATH="$(dirname "$NODE_BIN"):$PATH" \
-    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$CACHE_DIR/pnpm-store" build
+    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$PNPM_STORE_DIR" build
 }
 
 backup() {
