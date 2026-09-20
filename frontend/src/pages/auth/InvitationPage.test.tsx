@@ -19,6 +19,8 @@ describe('InvitationPage', () => {
 
     expect(await screen.findByText(message)).toBeVisible()
     expect(password).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText('Check the password.')).toBeVisible()
+    expect(screen.queryByText('Choose a password with at least 12 characters.')).not.toBeInTheDocument()
     const description = (password.getAttribute('aria-describedby') ?? '')
       .split(/\s+/)
       .filter(Boolean)
@@ -38,6 +40,8 @@ describe('InvitationPage', () => {
 
     expect(await screen.findByText(message)).toBeVisible()
     expect(password).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText('Check the password.')).toBeVisible()
+    expect(screen.queryByText('Choose a password with at least 12 characters.')).not.toBeInTheDocument()
     const description = (password.getAttribute('aria-describedby') ?? '')
       .split(/\s+/)
       .filter(Boolean)

@@ -239,6 +239,19 @@ rerun was 66/66. The correction performs fresh source/upload placement queries
 inside `waitFor`. The final 21-file/72-test run above is the post-correction
 regression evidence; this record does not recast the review's first run as passing.
 
+The same reviewer rechecked clean `38d7943` and retained that commit's 21-file
+72/72 suite, 3/3 original specification probes, 20/20 adapted probes, production
+build, frozen-lock, policy, typecheck, and diff evidence. It found one copy-only
+invitation issue: the recognized unauthenticated existing-account 401 correctly
+marked the password invalid, but its helper told the person to choose a new
+password. The follow-up changes that helper to the neutral `Check the password.`
+for both recognized password cases without changing the safe alert, error
+classification, API, or session behavior. Its new reviewer guidance probe passes
+1/1, focused Login/Invitation tests pass 7/7, and typecheck passes. A full suite,
+build, frozen-lock, and adapted-probe rerun was intentionally not repeated for
+this copy-only change; the earlier results remain attributed to `38d7943` pending
+the same reviewer's final recheck.
+
 The unchanged 20 independent session/invitation probe sources were reproduced
 through their original configurations. Fifteen passed. The five failures were
 only former unqualified `role=alert` assumptions: Carbon TextInput permanently
