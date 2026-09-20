@@ -76,19 +76,33 @@ researcher query and ZIP manifest, mock disconnect denial, withdrawal/revoked
 export denial, and invitation/account acceptance. Its withdrawal runs only in a
 disposable pytest schema and does not alter the primary demonstration.
 
+After the later independent lifecycle review reproduced concurrent service
+admission and backup/start races, current-source probes were rerun in fresh
+ignored fixtures. The concurrent-start probe admitted one tracked child and
+ordinary stop removed it; the backup/start probe kept the concurrent start
+blocked until its snapshot completed. Eight focused lifecycle tests passed in
+9.14 seconds, including lock release after failure, independent runtime roots,
+read-only status, and deferred SIGTERM release. The broader Stage 5 operations
+selection then passed 30 tests in 10.67 seconds. Its private current-source
+probe records are under `.local/stage5-quality-current-probes/` and its test
+evidence is under `.local/stage5-quality-fix-evidence/`.
+
 ## Full native gate
 
-The native `scripts/fieldwork test` command completed successfully on the
-dedicated Stage 5 PostgreSQL 14 test database and private test storage. It ran
-149 backend tests in 89.58 seconds, Ruff format across 67 files, Ruff lint,
-18 frontend test files with 57 tests, TypeScript typecheck, and a Vite production
-build. The command uses locked dependencies and private uv/pnpm caches; its
-private log is `.local/stage5-native/full-gate-green.log`.
+An earlier native gate passed 149 backend tests in 89.58 seconds, Ruff format
+across 67 files, Ruff lint, 18 frontend test files with 57 tests, TypeScript
+typecheck, and a Vite production build. Its recovery candidate was
+`84f87a28871ee7470df83caea5be15c4ff502589`; the one-line post-gate atomic
+backup-metadata hardening was covered by the focused suite and the first native
+rehearsal below.
 
-The committed recovery candidate is
-`84f87a28871ee7470df83caea5be15c4ff502589`. Its one-line post-gate atomic
-backup-metadata hardening was covered by the focused suite above and by the real
-backup/restore rehearsal below.
+After the PostgreSQL-log and lifecycle serialization corrections, the complete
+native `scripts/fieldwork test` gate was rerun for code candidate
+`6ce2da4b793bf8bb48544e152996efcf74e0d58e`. It passed 164 backend tests in
+79.30 seconds, Ruff format across 67 files, Ruff lint, 18 frontend test files
+with 57 tests, TypeScript typecheck, and a Vite production build. The command
+uses locked dependencies and private uv/pnpm caches; its current private log is
+`.local/stage5-quality-fix-evidence/full-native-gate-current.log`.
 
 ## Committed-candidate integration and recovery
 
@@ -120,6 +134,33 @@ at `.local/stage5-native/evidence/recovery-rehearsal.json`. The source database,
 restored database, source storage, restored storage, backup, and evidence remain
 intact for review. Native PostgreSQL 14 evidence does not validate the unexecuted
 PostgreSQL 16 container package.
+
+### Serialized-operation correction recovery
+
+At `2026-09-20T01:38:43.564153+00:00`, the updated native backup command ran at
+candidate `6ce2da4b793bf8bb48544e152996efcf74e0d58e`. It acquired the runtime
+operation lock before backup preflight, quiesced only its verified Stage 5 API
+and worker, created `stage5-locking-rehearsal-20260920`, and restarted those
+services. The snapshot records the sole expected schema revision, a
+29,342,819-byte custom PostgreSQL dump, and 95 private files.
+
+Restore into the distinct `fitbit_restore_stage5_locking_20260920` database and
+`stage5-restored-locking-20260920` storage root completed after every snapshot
+hash had been checked and validated 91 stored-file references. A separate
+authorized source/restored rehearsal compared the representative query and full
+export manifest. A final read-only verifier confirmed every snapshot and restored
+file hash, expected revisions in both databases, all 91 references in each
+database, ZIP integrity, and the same 1,990-byte export SHA-256
+`bdb986e1416afc029ecaa240214f1df98513ed00b21252ff5faf5abeb8e32abf`.
+
+The new backup, restore, source, prior backup, prior restore, and all evidence
+remain intact. Private records are
+`.local/stage5-quality-fix-evidence/native-backup-locking.log`,
+`.local/stage5-quality-fix-evidence/native-restore-locking.log`,
+`.local/stage5-native/evidence/recovery-rehearsal-locking.json`, and
+`.local/stage5-quality-fix-evidence/recovery-verification-locking.json`.
+This remains native PostgreSQL 14 evidence only; it does not validate the
+unexecuted PostgreSQL 16 container package.
 
 ## Lab package static validation
 
