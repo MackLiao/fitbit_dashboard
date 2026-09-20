@@ -257,6 +257,8 @@ p.form-error { color: var(--fw-danger-text); font-size: .86rem; }
 .action-panel h2, .admin-form h2, .admin-list-panel h2, .export-history h2, .audit-panel h2, .current-export h2 { margin: 3px 0 9px; font-size: 1.28rem; letter-spacing: -.025em; }
 .action-panel p { color: var(--fw-muted); font-size: .84rem; }
 .action-panel form, .admin-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.action-panel .selected-archive { min-width: 0; margin: 0; color: var(--fw-text); font-size: .8125rem; overflow-wrap: anywhere; }
+.selected-archive span { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
 .action-panel form .cds--btn, .admin-form .cds--btn { justify-self: start; }
 .download-button { display: block; margin: 13px 0; }
 .receipt-history, .export-history, .audit-panel { margin-top: 19px; padding: 20px; }
@@ -311,13 +313,16 @@ p.form-error { color: var(--fw-danger-text); font-size: .86rem; }
 .comparison-card dt { color: var(--fw-muted); font-size: .75rem; }
 .comparison-card dd { margin: 0; color: var(--fw-muted); font-size: .75rem; overflow-wrap: anywhere; }
 .comparison-card p { margin: 12px 0 0; color: var(--fw-muted); font-size: .75rem; }
-.export-form { padding: 20px; }
+.export-form { padding: 20px; container-type: inline-size; }
 .export-form h2 { margin: 3px 0; font-size: 1.3rem; }
 .export-form .panel-heading p { margin: 3px 0; color: var(--fw-muted); font-size: .79rem; }
 .export-fieldset, .export-options fieldset { border: 0; padding: 0; margin: 18px 0 0; }
 .export-fieldset legend, .export-options legend { margin-bottom: 7px; color: var(--fw-muted); font-size: .75rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
 .export-picker { max-height: 180px; padding: 10px 0; border-top: 1px solid var(--fw-surface-soft); border-bottom: 1px solid var(--fw-surface-soft); }
 .export-options { display: grid; grid-template-columns: minmax(140px, .8fr) minmax(160px, .9fr) minmax(280px, 1.25fr); gap: 18px; align-items: end; }
+@container (max-width: 44rem) {
+  .export-options { grid-template-columns: minmax(0, 1fr); }
+}
 .export-options fieldset { display: grid; gap: 7px; }
 .export-range-note { display: grid; align-content: end; gap: .375rem; }
 .export-range-note strong { color: var(--fw-text); font-size: .8125rem; }
@@ -382,7 +387,7 @@ p.form-error { color: var(--fw-danger-text); font-size: .86rem; }
   .detail-chart-narrow .chart-tick, .detail-chart-narrow .chart-date-label { font-size: 15px; }
   .participant-list { position: static; }
   .participant-code-list { max-height: 190px; }
-  .export-options { grid-template-columns: 1fr; gap: 2px; }
+  .export-options { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .admin-record-list article { align-items: start; flex-direction: column; }
   .admin-record-list article > div:last-child { justify-content: start; }
   .current-export { gap: 9px; }

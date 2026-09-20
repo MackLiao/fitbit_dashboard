@@ -95,6 +95,7 @@ def test_lab_package_has_locked_nonroot_same_origin_production_topology() -> Non
         "@carbon/feature-flags",
         "@carbon/grid",
         "@carbon/icon-helpers",
+        "@carbon/icons-react",
         "@carbon/layout",
         "@carbon/motion",
         "@carbon/react",

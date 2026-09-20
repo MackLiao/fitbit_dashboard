@@ -35,6 +35,7 @@ describe('PatientContributePage', () => {
     render(<ApiProvider value={api}><PatientContributePage /></ApiProvider>)
 
     await user.upload(screen.getByLabelText('ZIP archive'), new File(['fixture'], 'fieldwork.zip', { type: 'application/zip' }))
+    expect(screen.getByText('fieldwork.zip')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Upload archive' }))
 
     await waitFor(() => expect(api.patient.upload).toHaveBeenCalledOnce())
@@ -89,12 +90,14 @@ describe('PatientContributePage', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Sync historical fixture now' }))
     await waitFor(() => expect(api.patient.sync).toHaveBeenCalledWith('source-1'))
-    const sourcePanel = screen.getByRole('heading', { name: 'Mock source' }).closest('section')
-    const uploadPanel = screen.getByRole('heading', { name: 'Upload an archive' }).closest('section')
-    expect(sourcePanel).not.toBeNull()
-    expect(uploadPanel).not.toBeNull()
-    expect(await within(sourcePanel!).findByText(/The mock historical sync completed and stored records are ready to review/)).toBeVisible()
-    expect(within(uploadPanel!).queryByText(/The mock historical sync completed and stored records are ready to review/)).not.toBeInTheDocument()
+    await waitFor(() => {
+      const sourcePanel = screen.getByRole('heading', { name: 'Mock source' }).closest('section')
+      const uploadPanel = screen.getByRole('heading', { name: 'Upload an archive' }).closest('section')
+      expect(sourcePanel).not.toBeNull()
+      expect(uploadPanel).not.toBeNull()
+      expect(within(sourcePanel!).getByText(/The mock historical sync completed and stored records are ready to review/)).toBeVisible()
+      expect(within(uploadPanel!).queryByText(/The mock historical sync completed and stored records are ready to review/)).not.toBeInTheDocument()
+    })
   })
 
   it('shows a source-resource failure instead of offering an unverified connect action', async () => {

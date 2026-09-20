@@ -87,7 +87,7 @@ export function resolveTheme(preference: ThemePreference, systemDark: boolean): 
 - [x] Patient: Overview, My data, Contribute and Participation use clearer contribution status, personal trends, distinct upload/mock collection tasks and readable consent/withdrawal sections. Preserve consent copy and own-data access explanations.
 - [x] Admin: Studies, People & access, Operations group existing forms and real records without nested-card clutter. Preserve every privileged-action label, scope and field order. This stage does not execute privileged live test mutations.
 - [x] Keep every existing table's headers and named scroll region. Recolor/retype SVG charts and coverage indicators from semantic tokens, preserving geometry, missing/zero/unknown, full UTC/original-offset labels, chart summaries and stage durations. Preserve functional em dashes and mathematical symbols under the approved data contract.
-- [x] Apply flexible inner grids and an earlier shell collapse. Verify intrinsic minima, long words/codes and controls at390/721/768/900/1024px and desktop; do not hide important columns or controls just to fit. Keep page-level horizontal overflow absent and genuine wide-table scrolling intentional. Main's real-browser acceptance measured no page overflow at the scoped widths and retained named table scroll regions.
+- [x] Apply flexible inner grids and an earlier shell collapse. Verify intrinsic minima, long words/codes and controls at390/721/768/900/1024px and desktop; do not hide important columns or controls just to fit. Keep page-level horizontal overflow absent and genuine wide-table scrolling intentional. The initial browser walkthrough retained named table scroll regions, but the independent specification review later identified the export form issue and main reproduced it overflowing at900px. The bounded inline-size reflow's focused browser recheck then measured900px page/options at885/885px and511/511px client/scroll widths, and1024px at1009/1009px and625/625px, with the form composed in one column.
 
 ## Task5: Verify the candidate and inspect the real UI
 
@@ -129,7 +129,8 @@ versions where the plan requires them. The installation was announced before
 imports, used bundled Node 24 and pnpm 11 with workspace cache/temp paths,
 `IBM_TELEMETRY_DISABLED=true`, and `--ignore-scripts`. The inspected
 `@carbon/react` postinstall is `ibmtelemetry --config=telemetry.yml`; it was not
-run. `frontend/pnpm-workspace.yaml` denies every discovered Carbon/Plex
+run. The resolved `@carbon/icons-react` postinstall is explicitly denied as well.
+`frontend/pnpm-workspace.yaml` denies every discovered Carbon/Plex
 telemetry-bearing build script and retains `esbuild: true`. The native launcher
 and web Docker build export the same opt-out before dependency operations.
 
@@ -166,8 +167,15 @@ unqualified selectors with helpers that require a message-bearing Fieldwork
 absence of application error. All cookie, session, request-generation, retry and
 body-race assertions remain intact. The adapter configuration passes 20/20 cases.
 
-Current verification is: focused native telemetry/package policy tests 16/16,
-focused Theme/AppShell/Login/App tests 23/23, full frontend regression 20 files/66
-tests, adapter probes 20/20, TypeScript build/typecheck, production build,
-frozen-lockfile check, and diff check. Main's complete all-role browser acceptance
-is recorded in `.local/stage6-browser-evidence.md`; independent gates remain open.
+Initial verification included focused native telemetry/package policy tests 16/16,
+focused Theme/AppShell/Login/App tests 23/23, a 20-file/66-test frontend run,
+adapter probes 20/20, TypeScript build/typecheck, production build, frozen-lockfile
+and diff checks. The independent specification review later reproduced the
+Contribute receipt test race and identified the 900px export overflow, which main
+then reproduced in the controlled browser. The post-correction candidate passes a
+fresh 21-file/72-test frontend run, the 11-case focused
+Login/Invitation/Contribute regression, the 3-case isolated specification probe,
+all 20 adapted session/invitation probes, the affected native package-policy test,
+typecheck, production build and warm frozen-lockfile policy verification. Main's
+focused browser recheck is recorded in `.local/stage6-browser-evidence.md`;
+same-reviewer recheck remains open.

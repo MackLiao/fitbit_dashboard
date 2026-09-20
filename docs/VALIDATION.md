@@ -204,10 +204,12 @@ local IBM Plex Sans/Mono assets, and Sass 1.104.1. The initial dependency add
 was announced before imports and ran with bundled Node 24/pnpm 11, workspace
 cache/temp paths, `IBM_TELEMETRY_DISABLED=true`, and `--ignore-scripts`. The
 installed Carbon postinstall was inspected as `ibmtelemetry --config=telemetry.yml`
-and did not run. `frontend/pnpm-workspace.yaml` explicitly denies the discovered
-Carbon/Plex telemetry build scripts while retaining `esbuild`; the native launcher
+and did not run. The resolved `@carbon/icons-react` postinstall has the same
+telemetry command and is explicitly denied. `frontend/pnpm-workspace.yaml` denies
+the discovered Carbon/Plex telemetry build scripts while retaining `esbuild`; the native launcher
 and `deploy/Dockerfile.web` export the same opt-out before frontend dependency
-operations. Focused static native/package-policy tests passed 16/16.
+operations. Prior focused static native/package-policy tests passed 16/16; the
+post-correction icon-policy check is recorded below.
 
 The application has a System/Light/Dark Carbon root theme, local Plex faces with
 the shipped IBM Plex OFL notice, shared Carbon controls/status surfaces, and a
@@ -222,12 +224,20 @@ visibility control, and a 48px submit control with expected padding.
 
 The final source checks for this candidate passed:
 
-- `pnpm test`: 20 files, 66 tests.
+- `pnpm test`: 21 files, 72 tests.
 - `pnpm typecheck` and `pnpm build` with telemetry disabled and workspace temp/cache.
 - `pnpm install --lockfile-only --frozen-lockfile --ignore-scripts`: passed.
 - `git diff --check`: passed.
-- Focused Theme/AppShell/Login/App regression: 23/23; focused native
-  telemetry/package-policy tests: 16/16.
+- Focused post-correction Login/Invitation/Contribute regression: 11/11; the
+  isolated specification auth/upload probe: 3/3; adapted independent
+  session/invitation probes: 20/20; affected native telemetry/package-policy
+  test: 1/1.
+
+The independent specification review's first full run was 65/66 because the
+Contribute source-receipt assertion held a stale node across a normal refresh; its
+rerun was 66/66. The correction performs fresh source/upload placement queries
+inside `waitFor`. The final 21-file/72-test run above is the post-correction
+regression evidence; this record does not recast the review's first run as passing.
 
 The unchanged 20 independent session/invitation probe sources were reproduced
 through their original configurations. Fifteen passed. The five failures were
@@ -243,25 +253,38 @@ unchanged originals pass and did not change application auth/session behavior.
 
 The pre-refactor asset baseline in `.local/stage6-asset-baseline.json` was
 341,487 bytes JavaScript (99,878 gzip) and 23,651 bytes CSS (5,929 gzip). The
-current production build emits 449,785 bytes JavaScript (133,442 gzip) and
-300,699 bytes CSS (34,395 gzip), plus five local Plex files totaling 100,616
+current production build emits 450,642 bytes JavaScript (133,652 gzip) and
+301,063 bytes CSS (34,460 gzip), plus five local Plex files totaling 100,616
 bytes (100,756 gzip). The increase is recorded as the cost of selected Carbon
 component/theme/layout CSS and the design foundation; it is not a performance or
 Lighthouse claim.
 
-Main completed the Stage 6 browser acceptance in the established controlled
-browser and recorded the full method/evidence at `.local/stage6-browser-evidence.md`.
-It exercised Sign in, incomplete invitation, all four research pages, all four
-patient pages, Studies, People & access and Operations in both themes. The scoped
-viewport checks at 390/721/768/900/1024px found no page-level horizontal overflow;
-real wide tables retained named keyboard-focusable scroll regions. The menu Escape,
-navigation focus, skip link, theme/range persistence, chart labels and date-error
-association were also observed. The final fixes were verified in-browser: the
-sidebar nav follows its Select, metric labels do not wrap, and the export selected
-date label/value uses two rows with a 6px gap. Sampled solid-background visible
-text contrast pairs included dark daily coverage 4.686:1, raw detail/white-teal
-5.473:1, and light tertiary blue/gray 4.548:1. These scoped measurements are not
-a complete accessibility certification.
+Main recorded the initial Stage 6 browser walkthrough and method at
+`.local/stage6-browser-evidence.md`. It covered Sign in, incomplete invitation,
+all four research pages, all four patient pages, Studies, People & access and
+Operations across a light/dark walkthrough with representative route, theme and
+viewport combinations. It was not an exhaustive route-by-theme matrix. The menu
+Escape, navigation focus, skip link, theme/range persistence, chart labels and
+date-error association were also observed. The initial fixes verified in-browser
+included the sidebar Select/nav ordering, non-wrapping metric labels, and the
+export selected-date label/value's 6px gap. Sampled solid-background visible text
+contrast pairs included dark daily coverage 4.686:1, raw detail/white-teal
+5.473:1, and light tertiary blue/gray 4.548:1.
+
+The independent specification review identified the export-form overflow, and main
+then reproduced it in the controlled browser at an actual 900px viewport (885px
+document client width, 933px page width; the export options measured 511px client
+width and 616px scroll width). Main's focused
+post-correction browser recheck measured no page overflow at 900px (885px client
+and page widths; 511px export-options client and scroll widths) or 1024px (1009px
+client and page widths; 625px export-options client and scroll widths). The form
+used its one-column usable-width composition in both cases. It also confirmed that
+a login 401 marks both credentials invalid and describes them with the same unique
+safe alert, while an incomplete invitation leaves password invalid/description
+state unset; the dark 390px helper text and sampled rendered contrast passed. The
+known invitation 401/422 and selected-filename checks remain isolated-test evidence,
+not live browser picker or invitation claims. These measurements remain scoped
+evidence, not a complete accessibility certification.
 
 The available browser binding did not expose Lighthouse, actual 200% zoom, OS
 color-scheme/reduced-motion emulation, or live Google/Takeout checks. None was

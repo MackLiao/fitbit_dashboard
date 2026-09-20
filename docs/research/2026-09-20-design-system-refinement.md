@@ -187,16 +187,37 @@ notification alert, retain every session/cookie/body-race assertion, and pass al
 20 cases. This is test-harness compatibility evidence, not a change to session or
 alert runtime behavior.
 
-The corrected layout-token candidate has passed production build, typecheck, the
-full frontend regression (20 files, 66 tests), frozen-lockfile and diff checks,
-focused native telemetry/package tests (16), and the 20 adapted probe cases.
-Main then completed real-browser acceptance across auth and all role pages, both
-themes, the shell keyboard paths, representative 390/721/768/900/1024 widths,
-charts, scroll regions and selected contrast pairs. Its evidence is
-`.local/stage6-browser-evidence.md`; that report preserves the limits of the
-available browser capability. Independent gates remain pending; this document
-does not treat root integration or unexecuted Lighthouse/zoom/OS-emulation checks
-as complete.
+The corrected layout-token candidate passed its initial production build,
+typecheck, full frontend regression, frozen-lockfile and diff checks, focused
+native telemetry/package tests, and the 20 adapted probe cases. Main then recorded
+a real-browser walkthrough across auth and all role pages using a light/dark
+walkthrough and representative 390/721/768/900/1024 widths, keyboard paths,
+charts, scroll regions and selected contrast pairs. This was not an exhaustive
+route-by-theme matrix. Its evidence is `.local/stage6-browser-evidence.md`; that
+report preserves the limits of the available browser capability.
+
+The subsequent independent specification review identified a 900px export form
+overflow and precise auth-field, selected-file, telemetry-policy and test-stability
+corrections; main reproduced the layout defect in the controlled browser. The
+revised candidate uses an inline-size export reflow, accessible associations only
+for known password/credential failures,
+visible archive-name feedback, an explicit Carbon icon telemetry denial and a
+fresh-query receipt assertion. Main's focused post-correction browser recheck
+measured the 900px page/export options at 885/885px and 511/511px client/scroll
+widths, and the 1024px counterparts at 1009/1009px and 625/625px; both used the
+one-column usable-width form composition. It confirmed login's 401 field
+association and retained form-level incomplete-invitation behavior. Invitation
+401/422 and selected-file feedback are isolated-test evidence, not live invitation
+or file-picker checks. Independent gates remain pending; this document does not
+treat root integration or unexecuted Lighthouse/zoom/OS-emulation checks as
+complete.
+
+The post-correction frontend regression passes 21 files and 72 tests, alongside
+typecheck, production build, warm frozen-lockfile policy verification, the affected
+native package-policy test, the isolated specification probe and all 20 adapted
+independent session/invitation probes. The reviewer’s earlier first 65/66 frontend
+result is retained as the stale-receipt assertion finding; it is not reported as a
+passing run.
 
 ## Acceptance
 
