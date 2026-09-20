@@ -450,6 +450,32 @@ backend/tests/test_native_environment.py -q` passed **27/27** in 12.37 seconds
 under the required process-inspection sandbox exception. It used disposable
 sleep children, capture stubs, and a loopback test socket only.
 
+### Fresh-root package-build policy correction
+
+The coordinator's first fresh-root bootstrap at `a606636` prepared the locked
+backend and frontend dependencies and passed the 292-entry supply-policy check,
+but pnpm then stopped with `ERR_PNPM_IGNORED_BUILDS` for
+`@parcel/watcher@2.6.0`. The preserved cold-attempt log and result are
+`.local/final-bootstrap.log` and `.local/final-bootstrap.json`. This is a
+cold-install policy gap; the earlier warm-cache checks are not treated as a
+cold-install success.
+
+The package is Sass `1.104.1`'s optional watcher dependency. Its only install
+script is `node scripts/build-from-source.js`, which invokes `node-gyp` only
+when `npm_config_build_from_source=true`. The lock includes the matching
+optional `@parcel/watcher-darwin-arm64@2.6.0` package, whose `watcher.node` is a
+Darwin arm64 Mach-O binding. The workspace now explicitly classifies
+`@parcel/watcher` as `allowBuilds: false`; all 21 telemetry denies remain false
+and `esbuild` remains the only true entry.
+
+`backend/tests/test_lab_package.py` first failed on the absent classification
+and then passed **1/1**. Pnpm 11's read-only `config get allowBuilds --json`
+reported the new false entry alongside the retained policy. Node 24 loaded the
+locked watcher and all four exported watcher functions from the prebuilt
+binding. `pnpm typecheck` and `pnpm build` then passed with workspace-owned
+temporary/cache/state paths. No install or build script ran in this worktree;
+the coordinator's documented fresh-root retry remains separate.
+
 No application service, database, seed, private data, browser, invitation, or
 access mutation ran for this correction. No dependency installation ran. A fresh
 root integration, native launcher acceptance, full backend/application gate, and

@@ -20,6 +20,7 @@ allowBuilds:
   '@ibm/plex-sans-thai': false
   '@ibm/plex-sans-thai-looped': false
   '@ibm/plex-serif': false
+  '@parcel/watcher': false
   esbuild: true
 confirmModulesPurge: false
 verifyDepsBeforeRun: false

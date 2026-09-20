@@ -90,6 +90,7 @@ def test_lab_package_has_locked_nonroot_same_origin_production_topology() -> Non
 
     workspace_policy = yaml.safe_load(_read("frontend/pnpm-workspace.yaml"))
     assert workspace_policy["allowBuilds"]["esbuild"] is True
+    assert workspace_policy["allowBuilds"]["@parcel/watcher"] is False
     for package in (
         "@carbon/colors",
         "@carbon/feature-flags",
