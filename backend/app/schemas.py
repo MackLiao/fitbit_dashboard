@@ -47,6 +47,7 @@ EmailAddress = Annotated[
     WithJsonSchema({"type": "string", "format": "email"}),
 ]
 SyntheticStatus = Literal["synthetic", "non_synthetic", "mixed"]
+MAX_PASSWORD_LENGTH = 256
 
 
 class APIModel(BaseModel):
@@ -56,6 +57,18 @@ class APIModel(BaseModel):
 class HealthResponse(APIModel):
     status: str
     service: str
+
+
+class ReadinessResponse(HealthResponse):
+    """A safe readiness response after database and migration validation."""
+
+    schema_revision: str
+
+
+class ReadinessFailureResponse(HealthResponse):
+    """A deliberately non-diagnostic readiness failure for launchers."""
+
+    detail: str
 
 
 class RuntimeConfigResponse(APIModel):
@@ -69,7 +82,7 @@ class RuntimeConfigResponse(APIModel):
 
 class LoginRequest(APIModel):
     email: EmailAddress
-    password: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
 
 
 class RoleAssignment(APIModel):

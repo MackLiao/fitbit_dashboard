@@ -1,5 +1,10 @@
 # Local and lab operations direction
 
+> **Current status:** This is the historical Stage 5 brief. See the
+> [handoff](../HANDOFF.md), [operations guide](../OPERATIONS.md), and
+> [validation record](../VALIDATION.md) for the implemented command surface,
+> evidence, and remaining recovery/review work.
+
 This is a Stage 5 implementation brief. It does not claim that launchers, containers, or recovery have been tested yet.
 
 ## Native demonstration

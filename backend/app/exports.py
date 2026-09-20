@@ -1239,7 +1239,9 @@ def _manifest(
         "schema_version": "fieldwork-export/v1",
         "calculation_version": CALCULATION_VERSION,
         "calculation_notes": {
-            "sleep_duration": "staged sleep elapsed durations are calculated from UTC-normalized instants",
+            "sleep_duration": (
+                "staged sleep elapsed durations are calculated from UTC-normalized instants"
+            ),
         },
         "export_id": str(job.id),
         "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),

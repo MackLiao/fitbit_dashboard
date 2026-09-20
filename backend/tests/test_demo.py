@@ -14,8 +14,8 @@ from app.models import (
     Enrollment,
     EnrollmentStatus,
     MetricName,
-    PartitionMetric,
     Participant,
+    PartitionMetric,
     SleepStageRevision,
     Study,
     User,
@@ -147,7 +147,9 @@ def test_full_demo_seed_has_100_primary_participants_and_real_raw_windows(app, t
         assert report.raw_observation_rows > 5 * 7 * (40 + 120)
 
 
-def test_fresh_seed_supports_the_advertised_sample_upload_and_mock_sync(demo_app, demo_client, tmp_path) -> None:
+def test_fresh_seed_supports_the_advertised_sample_upload_and_mock_sync(
+    demo_app, demo_client, tmp_path
+) -> None:
     """The ordinary demo actions publish outside the seeded March 2–8 raw window."""
 
     demo_app.state.settings.private_storage_root = tmp_path
@@ -173,9 +175,16 @@ def test_fresh_seed_supports_the_advertised_sample_upload_and_mock_sync(demo_app
 
     with demo_app.state.session_factory() as db:
         patient = db.scalar(select(User).where(User.email == "patient@example.test"))
-        participant = db.scalar(select(Participant).where(Participant.user_id == patient.id)) if patient else None
+        participant = (
+            db.scalar(select(Participant).where(Participant.user_id == patient.id))
+            if patient
+            else None
+        )
         assert participant is not None
-        assert select_current_dataset(db, participant.id, PartitionMetric.STEPS, date(2026, 3, 9)) is not None
+        assert (
+            select_current_dataset(db, participant.id, PartitionMetric.STEPS, date(2026, 3, 9))
+            is not None
+        )
 
     details = demo_client.get(
         "/api/patient/data/detail-dates",

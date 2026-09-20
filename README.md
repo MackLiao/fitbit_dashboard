@@ -1,158 +1,128 @@
 # Fieldwork
 
-Fieldwork is a local research workspace for a Fitbit data study. This first
-stage provides the invitation-only FastAPI foundation: PostgreSQL migrations,
-account sessions, study-scoped roles, patient participation and consent,
-auditing, and a small synthetic demo bootstrap.
+Fieldwork is a local research dashboard for a synthetic Fitbit-style study. It
+has a React patient, researcher, and administrator interface; a FastAPI API;
+PostgreSQL; private file storage; and a separate durable worker. It was built
+fresh for this workspace: no legacy database or application was migrated.
 
-## Local setup
+The supported local demonstration is synthetic. It accepts only the documented
+`fitbit-research-export/v1` ZIP fixture and provides a visibly mock source.
+Live Google OAuth, account linking, token storage, HTTP transport, and worker
+sync are not implemented. Adding credentials will not enable live collection.
+Real Google Takeout archives are unsupported and unverified.
 
-Run these commands from anywhere inside a native macOS checkout. `git rev-parse`
-finds that checkout, and the quoted variable handles a path containing spaces.
+## Run the local demonstration
 
-```sh
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT/backend"
-PYTHON_311=/Users/mackliao/.pyenv/versions/3.11.12/bin/python3.11
-/opt/homebrew/bin/uv sync --frozen --python "$PYTHON_311"
-cp ../.env.example .env
-```
-
-Edit `backend/.env` before migrating. Set `DATABASE_URL` to a local PostgreSQL
-14+ database and leave the service bound to the supplied loopback origin. For
-example, after creating a local development database:
+From any directory, invoke the native command with its absolute checkout path
+or change to the checkout root. It finds its own checkout and keeps all runtime
+state below that checkout's ignored `.local` directory.
 
 ```sh
-createdb fieldwork
-DATABASE_URL='postgresql+psycopg://YOUR_POSTGRES_ROLE@127.0.0.1:5432/fieldwork' \
-  /opt/homebrew/bin/uv run --frozen alembic upgrade head
+/path/to/fieldwork/scripts/fieldwork bootstrap
+/path/to/fieldwork/scripts/fieldwork start
+/path/to/fieldwork/scripts/fieldwork status
 ```
 
-Use the same `DATABASE_URL` in `backend/.env` for the API and CLI. Start the
-service on the native development address expected by the Vite proxy:
+`bootstrap` explicitly installs locked dependencies, creates a dedicated local
+PostgreSQL cluster, runs migrations, and idempotently seeds the synthetic demo.
+`start` only starts an already bootstrapped API, worker, and Vite server; it does
+not migrate or seed. `dev` performs both steps. The default loopback addresses
+are web `http://127.0.0.1:5180`, API `http://127.0.0.1:8010`, and PostgreSQL
+`127.0.0.1:56441`. They are separate from ordinary local services.
+
+The readiness endpoint is `/api/ready`. It reports ready only when PostgreSQL
+is available and its complete Alembic revision set is the expected head; it
+returns safe errors and `Cache-Control: no-store` otherwise. `/api/health` is a
+lighter liveness endpoint.
+
+See [Operations](docs/OPERATIONS.md) for prerequisites, portable binary
+overrides, the complete command surface, recovery, and the separate lab package.
+Use [Security](docs/SECURITY.md) before configuring any non-demo environment.
+
+## Synthetic local accounts
+
+The explicit demo seed creates a primary `DEMO` study and a separate secondary
+fixture. These local demonstration accounts use `fieldwork-demo-only`:
+
+| Workspace | Account | Use |
+| --- | --- | --- |
+| Administrator | `admin@example.test` | Study, invitation, audit, and operations views |
+| Researcher | `researcher@example.test` | Primary `DEMO` study and coded participant views |
+| Patient | `patient@example.test` | Their own charts, synthetic upload, and mock source |
+| Secondary researcher | `researcher-secondary@example.test` | Separate fixture only |
+
+An administrator role alone does not grant participant-health access. A
+researcher needs current membership in the requested study and an eligible,
+consenting, actively sharing enrollment. A patient continues to own and read
+their own data after withdrawing from a study.
+
+The seed contains 100 primary participants over 1,096 dates, from 2023-03-09
+through 2026-03-08, plus one secondary fixture participant. It has 327,243
+current daily summary rows. Detailed synthetic observations are intentionally
+limited to the first five participants for March 2–8, 2026: 6,510 step and
+heart-rate observations, 35 sleep sessions, and 140 stages. This is not a
+claim of three years of native device-resolution data. The supplied sample and
+mock data use March 9, 2026 so they do not overwrite that seeded detail window.
+
+For `P-DEMO-001` on March 8, the daily and detailed **asleep** value is 360
+minutes. A sleep session can have additional awake stages, so its total elapsed
+stage time is not the `asleep_minutes` value. The exact archive and time rules
+are in [the data contract](docs/data-contract.md).
+
+## What the application does
+
+Patients can view their own daily, intraday, and sleep data; upload the
+synthetic ZIP; inspect durable import receipts; and connect, synchronize, or
+disconnect the mock source. Researchers can work with coded participant lists,
+coverage and cohort filters, daily trends, available intraday data, sleep
+sessions/stages, and queued CSV ZIP exports with manifests and dataset
+revisions. Administrators can manage studies, invitations, and operational/audit
+views. Invitation links are local one-time links; no email delivery service is
+configured.
+
+Private raw uploads, retained source candidates, canonical Parquet partitions,
+and generated export artifacts are stored outside version control. The worker
+uses the ordinary parser, authorization, normalization, and immutable
+publication path for synthetic uploads and mock jobs.
+
+## Validate and recover
+
+Run the full native gate with:
 
 ```sh
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run --frozen uvicorn app.main:app --host 127.0.0.1 --port 8000
+/path/to/fieldwork/scripts/fieldwork test
 ```
 
-The API health check is available at `http://127.0.0.1:8000/api/health`, and
-safe pre-login demo/provider capability flags are at
-`http://127.0.0.1:8000/api/runtime`. The browser origin is
-`http://127.0.0.1:5173`; cross-origin credentialed requests are accepted only
-from explicitly configured origins.
+It runs PostgreSQL-backed backend tests, Ruff format/lint, frontend tests,
+typechecking, and the production frontend build against the launcher's isolated
+test database. It does not use SQLite or an arbitrary database name.
 
-## Database tests
-
-Tests use PostgreSQL only. They reject SQLite and any database whose name does
-not begin with `fitbit_test_`, then create a private schema and run the Alembic
-migration for every test.
+Create and rehearse a private backup only with the explicit commands below;
+the launcher safely quiesces its verified API and worker together and restores
+only into a new `fitbit_restore_*` database and new storage root:
 
 ```sh
-createdb fitbit_test_fieldwork
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT/backend"
-TEST_DATABASE_URL='postgresql+psycopg://YOUR_POSTGRES_ROLE@127.0.0.1:5432/fitbit_test_fieldwork' \
-  /opt/homebrew/bin/uv run --frozen pytest tests/test_foundation.py -q
+/path/to/fieldwork/scripts/fieldwork backup rehearsal-20260919
+/path/to/fieldwork/scripts/fieldwork restore rehearsal-20260919 \
+  fitbit_restore_rehearsal restored-storage
 ```
 
-Run the static checks with:
+The backup copies a PostgreSQL dump and every private file, including retained
+files no longer pointed to by a current dataset, records hashes and permissions,
+and validates every hash before a restore installs anything. See
+[Operations](docs/OPERATIONS.md#backup-and-restore) for constraints and the
+recovery procedure.
 
-```sh
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run --frozen ruff format --check .
-/opt/homebrew/bin/uv run --frozen ruff check .
-```
+[Validation](docs/VALIDATION.md) separates executed application/browser/native
+evidence from planned or unexecuted work. [Handoff](docs/HANDOFF.md) records
+the current delivery state, scope, and browser approval limits.
 
-## Explicit bootstrap commands
+## Boundaries
 
-Migrations, account creation, and demo data never run when the API is imported.
-Create an initial administrator only through the CLI:
-
-```sh
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run --frozen fieldwork bootstrap-admin \
-  --email admin@your-lab.example --password 'choose-a-long-local-password'
-```
-
-For a local synthetic demonstration only, set `DEMO_MODE=true` in
-`backend/.env` and invoke:
-
-```sh
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run --frozen fieldwork demo-bootstrap
-```
-
-The idempotent demo contains one study and these synthetic accounts, all using
-the password `fieldwork-demo-only` unless `--password` is supplied:
-
-| Role | Account |
-| --- | --- |
-| Administrator | `admin@example.test` |
-| Researcher | `researcher@example.test` |
-| Patient | `patient@example.test` |
-
-The consent-writing route is disabled unless `DEMO_MODE=true` outside
-production. When enabled, it records only `demo-nonproduction-v1`; the record
-is explicitly nonproduction and is not a claim of study approval, participant
-consent, or ethics review.
-
-## Ingestion worker and synthetic fixture
-
-The API never starts a scheduler. Run the durable worker explicitly in a
-separate local process after migrations:
-
-```sh
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT/backend"
-/opt/homebrew/bin/uv run --frozen fieldwork worker once
-/opt/homebrew/bin/uv run --frozen fieldwork worker drain --max-jobs 20
-/opt/homebrew/bin/uv run --frozen fieldwork worker loop --poll-seconds 5
-```
-
-Across the ingestion and export queues, due work is claimed in stable
-`(created_at, id)` order. `next_run_at` and an expired lease only make a job
-eligible; a retry keeps its original position after its bounded backoff delay.
-Concurrent workers use PostgreSQL `SKIP LOCKED`, so a locked earliest job does
-not block another eligible job from being claimed.
-
-In explicit non-production demo mode, a patient can download/upload the
-documented synthetic ZIP and connect a visibly mock source. The worker uses the
-same archive parsing, authorization, normalization, and atomic publication path
-for both. Generate a deterministic local sample with:
-
-```sh
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT/backend"
-DEMO_MODE=true /opt/homebrew/bin/uv run --frozen fieldwork generate-sample-archive \
-  --output /tmp/fieldwork-sample.zip --seed lab-demo
-```
-
-See [the exact synthetic archive and normalization contract](docs/data-contract.md).
-Private raw archives, normalized Parquet, and future export artifacts are stored
-below `PRIVATE_STORAGE_ROOT` (default `.local/private-data`) using generated
-relative database paths. Keep that root out of version control and ordinary
-shared folders.
-
-## Current scope
-
-The backend now provides invitation-only accounts and study-scoped consent,
-patient-owned synthetic contribution upload/source controls, durable job
-receipts, private raw/Parquet storage, immutable current dataset and daily
-summary revisions, canonical sleep-session revisions, and an explicit worker
-CLI. Sessions use opaque cookies with hashed server-side tokens. A patient owns
-their records; a researcher needs an active membership in the requested active
-study plus an eligible, actively sharing enrollment with current granted
-consent; an administrator role alone is not a health-data grant. Collection can
-continue when any qualifying active study enrollment remains; disconnecting a
-source stops that source.
-
-The React UI, research-query API, reproducible export API, three-year demo
-history seed, real Google OAuth/account linking, and Google Takeout support are
-later stages. The current Google Health mapper is a disabled schema/pagination
-boundary only; no live credentials or real participant health data belong in
-this workspace.
+The demonstration consent record is nonproduction only. It is not institutional
+consent, study approval, medical advice, a clinical device, or a compliance
+certification. Before any real-participant use, the lab needs its own approved
+consent, withdrawal, retention, identity, credential, deployment, and real-data
+integration processes. The Caddy/PostgreSQL container package is supplied for a
+lab to validate; container build/run, public HTTPS deployment, and container
+recovery have not been executed on this host.

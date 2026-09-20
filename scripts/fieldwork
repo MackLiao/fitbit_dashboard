@@ -1,0 +1,637 @@
+#!/usr/bin/env bash
+# Native Fieldwork operations. This script owns only its private .local state.
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+DEFAULT_LOCAL_ROOT="$ROOT/.local/stage5-native"
+LOCAL_ROOT_INPUT="${FIELDWORK_LOCAL_ROOT:-$DEFAULT_LOCAL_ROOT}"
+
+PG_PORT="${FIELDWORK_NATIVE_PG_PORT:-56441}"
+API_PORT="${FIELDWORK_NATIVE_API_PORT:-8010}"
+WEB_PORT="${FIELDWORK_NATIVE_WEB_PORT:-5180}"
+LOOPBACK_HOST="127.0.0.1"
+PG_OWNER="fieldwork_stage5_owner"
+APP_DB_ROLE="fieldwork_stage5_app"
+APP_DB_NAME="fitbit_stage5_fieldwork"
+TEST_DB_NAME="fitbit_test_fieldwork_stage5"
+
+die() {
+  printf 'fieldwork: %s\n' "$*" >&2
+  exit 2
+}
+
+help() {
+  cat <<'USAGE'
+Fieldwork native operations
+
+Usage: scripts/fieldwork <command> [arguments]
+
+Commands:
+  bootstrap                 Create dependencies, an owned PostgreSQL cluster, migrate, and seed demo data.
+  dev                       Run bootstrap, then start the API, worker, and Vite development server.
+  start                     Start the already-bootstrapped API, worker, and Vite server.
+  status                    Validate and show owned process state plus API readiness.
+  stop                      Stop only verified owned services and the owned PostgreSQL cluster.
+  test                      Run backend PostgreSQL tests, Ruff, frontend tests, typecheck, and production build.
+  backup <name>             Create a quiesced private backup under .local/stage5-native/backups.
+  restore <backup> <db> <storage>
+                            Restore only into a new fitbit_restore_* database and new named storage root.
+  help                      Show this command reference.
+
+Default private state is .local/stage5-native under this checkout. Override it only with
+FIELDWORK_LOCAL_ROOT pointing to another directory beneath this checkout's .local directory.
+Native defaults bind PostgreSQL/API/web to 127.0.0.1 ports 56441/8010/5180. Runtime
+overrides: FIELDWORK_{UV,PYTHON_BIN,PG_BIN_DIR,NODE_BIN,PNPM_BIN},
+FIELDWORK_NATIVE_{PG,API,WEB}_PORT, FIELDWORK_LOCAL_ROOT, and FIELDWORK_MIN_FREE_KIB.
+USAGE
+}
+
+validate_port() {
+  local value="$1"
+  [[ "$value" =~ ^[0-9]+$ ]] || die "a configured port must be numeric"
+  (( value >= 1024 && value <= 65535 )) || die "a configured port must be between 1024 and 65535"
+}
+
+assert_no_symlink_components() {
+  local candidate="$1"
+  local label="$2"
+  case "$candidate" in
+    "$ROOT"|"$ROOT"/*) ;;
+    *) die "$label must remain beneath this checkout" ;;
+  esac
+  local remaining="${candidate#"$ROOT"}"
+  local current="$ROOT"
+  local component
+  while [[ -n "$remaining" ]]; do
+    remaining="${remaining#/}"
+    [[ -n "$remaining" ]] || break
+    component="${remaining%%/*}"
+    if [[ "$remaining" == "$component" ]]; then
+      remaining=""
+    else
+      remaining="${remaining#*/}"
+    fi
+    [[ "$component" != '.' && "$component" != '..' ]] || die "$label must not contain '.' or '..' path components"
+    current="$current/$component"
+    [[ ! -L "$current" ]] || die "$label must not contain a symbolic link"
+    [[ ! -e "$current" || -d "$current" ]] || die "$label is not a directory"
+  done
+}
+
+ensure_private_directory() {
+  local candidate="$1"
+  local label="$2"
+  assert_no_symlink_components "$candidate" "$label"
+  mkdir -p "$candidate"
+  assert_no_symlink_components "$candidate" "$label"
+  [[ -d "$candidate" && ! -L "$candidate" ]] || die "$label is not a directory"
+  chmod 700 "$candidate"
+}
+
+initialize_paths() {
+  case "$LOCAL_ROOT_INPUT" in
+    "$ROOT/.local"|"$ROOT/.local"/*) ;;
+    *) die "FIELDWORK_LOCAL_ROOT must remain beneath this checkout's .local directory" ;;
+  esac
+  ensure_private_directory "$LOCAL_ROOT_INPUT" "the private runtime root"
+  LOCAL_ROOT="$LOCAL_ROOT_INPUT"
+
+  STATE_DIR="$LOCAL_ROOT/runtime"
+  METADATA_DIR="$STATE_DIR/services"
+  LOG_DIR="$LOCAL_ROOT/logs"
+  CACHE_DIR="$LOCAL_ROOT/cache"
+  TMP_DIR="$LOCAL_ROOT/tmp"
+  VENV_DIR="$LOCAL_ROOT/venv"
+  PGDATA="$LOCAL_ROOT/postgres"
+  PRIVATE_ROOT="$LOCAL_ROOT/private-data"
+  BACKUP_ROOT="$LOCAL_ROOT/backups"
+  RESTORE_ROOT="$LOCAL_ROOT/restores"
+  RUNTIME_ENV="$STATE_DIR/runtime.env"
+  RUNTIME_HELPER="$ROOT/scripts/runtime.py"
+  BACKUP_HELPER="$ROOT/scripts/backup.py"
+
+  local private_directory
+  for private_directory in \
+    "$STATE_DIR" "$METADATA_DIR" "$LOG_DIR" "$CACHE_DIR" "$TMP_DIR" \
+    "$VENV_DIR" "$PGDATA" "$PRIVATE_ROOT" "$BACKUP_ROOT" "$RESTORE_ROOT"; do
+    ensure_private_directory "$private_directory" "a private runtime directory"
+  done
+  validate_port "$PG_PORT"
+  validate_port "$API_PORT"
+  validate_port "$WEB_PORT"
+}
+
+check_workspace_space() {
+  local minimum="${FIELDWORK_MIN_FREE_KIB:-4194304}"
+  [[ "$minimum" =~ ^[0-9]+$ ]] || die "FIELDWORK_MIN_FREE_KIB must be numeric"
+  local available
+  available="$(df -Pk "$ROOT" | awk 'NR == 2 { print $4 }')"
+  [[ "$available" =~ ^[0-9]+$ ]] || die "could not determine free space on the workspace volume"
+  (( available >= minimum )) || die "workspace volume has ${available} KiB free; need at least ${minimum} KiB before bootstrap"
+}
+
+resolve_python() {
+  if [[ -n "${FIELDWORK_PYTHON_BIN:-}" ]]; then
+    PYTHON_BIN="$FIELDWORK_PYTHON_BIN"
+  elif command -v python3.11 >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python3.11)"
+  elif command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python3)"
+  else
+    die "Python 3.11+ is required; set FIELDWORK_PYTHON_BIN"
+  fi
+  [[ -x "$PYTHON_BIN" ]] || die "FIELDWORK_PYTHON_BIN is not executable"
+  "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
+    || die "Python 3.11+ is required"
+}
+
+resolve_uv() {
+  if [[ -n "${FIELDWORK_UV_BIN:-}" ]]; then
+    UV_BIN="$FIELDWORK_UV_BIN"
+  elif command -v uv >/dev/null 2>&1; then
+    UV_BIN="$(command -v uv)"
+  elif [[ -x /opt/homebrew/bin/uv ]]; then
+    UV_BIN=/opt/homebrew/bin/uv
+  else
+    die "uv is required; set FIELDWORK_UV_BIN or add uv to PATH"
+  fi
+  [[ -x "$UV_BIN" ]] || die "FIELDWORK_UV_BIN is not executable"
+}
+
+resolve_postgres() {
+  if [[ -n "${FIELDWORK_PG_BIN_DIR:-}" ]]; then
+    PG_BIN_DIR="$FIELDWORK_PG_BIN_DIR"
+  elif command -v pg_config >/dev/null 2>&1; then
+    PG_BIN_DIR="$(pg_config --bindir)"
+  elif command -v initdb >/dev/null 2>&1; then
+    PG_BIN_DIR="$(dirname "$(command -v initdb)")"
+  elif [[ -x /opt/homebrew/opt/postgresql@14/bin/initdb ]]; then
+    PG_BIN_DIR=/opt/homebrew/opt/postgresql@14/bin
+  else
+    die "PostgreSQL client and server binaries are required; set FIELDWORK_PG_BIN_DIR"
+  fi
+  for executable in initdb pg_ctl pg_isready psql createdb pg_dump pg_restore; do
+    [[ -x "$PG_BIN_DIR/$executable" ]] || die "missing PostgreSQL executable: $executable"
+  done
+  INITDB="$PG_BIN_DIR/initdb"
+  PG_CTL="$PG_BIN_DIR/pg_ctl"
+  PG_ISREADY="$PG_BIN_DIR/pg_isready"
+  PSQL="$PG_BIN_DIR/psql"
+  CREATEDB="$PG_BIN_DIR/createdb"
+  PG_DUMP="$PG_BIN_DIR/pg_dump"
+  PG_RESTORE="$PG_BIN_DIR/pg_restore"
+}
+
+resolve_node() {
+  if [[ -n "${FIELDWORK_NODE_BIN:-}" ]]; then
+    NODE_BIN="$FIELDWORK_NODE_BIN"
+  elif command -v node >/dev/null 2>&1; then
+    NODE_BIN="$(command -v node)"
+  else
+    die "Node.js 24+ is required; set FIELDWORK_NODE_BIN"
+  fi
+  [[ -x "$NODE_BIN" ]] || die "FIELDWORK_NODE_BIN is not executable"
+  "$NODE_BIN" -e 'const major = Number(process.versions.node.split(".")[0]); process.exit(major === 24 ? 0 : 1)' \
+    || die "Node.js 24 is required; set FIELDWORK_NODE_BIN to a Node 24 executable"
+  if [[ -n "${FIELDWORK_PNPM_BIN:-}" ]]; then
+    PNPM_BIN="$FIELDWORK_PNPM_BIN"
+  elif command -v pnpm >/dev/null 2>&1; then
+    PNPM_BIN="$(command -v pnpm)"
+  else
+    die "pnpm is required; set FIELDWORK_PNPM_BIN"
+  fi
+  [[ -x "$PNPM_BIN" ]] || die "FIELDWORK_PNPM_BIN is not executable"
+}
+
+ensure_private_file() {
+  local path="$1"
+  [[ -f "$path" && ! -L "$path" ]] || die "required private runtime configuration is missing; run bootstrap"
+  chmod 600 "$path"
+}
+
+write_runtime_env() {
+  local temporary
+  temporary="$(mktemp "$STATE_DIR/.runtime.env.XXXXXX")"
+  local database_url="postgresql+psycopg://${APP_DB_ROLE}@${LOOPBACK_HOST}:${PG_PORT}/${APP_DB_NAME}"
+  {
+    printf 'APP_ENV=%q\n' development
+    printf 'DATABASE_URL=%q\n' "$database_url"
+    printf 'ALLOWED_ORIGINS=%q\n' "[\"http://${LOOPBACK_HOST}:${WEB_PORT}\"]"
+    printf 'PUBLIC_WEB_ORIGIN=%q\n' "http://${LOOPBACK_HOST}:${WEB_PORT}"
+    printf 'API_HOST=%q\n' "$LOOPBACK_HOST"
+    printf 'API_PORT=%q\n' "$API_PORT"
+    printf 'COOKIE_SECURE=%q\n' false
+    printf 'DEMO_MODE=%q\n' true
+    printf 'PRIVATE_STORAGE_ROOT=%q\n' "$PRIVATE_ROOT"
+    printf 'MOCK_SYNC_INTERVAL_MINUTES=%q\n' 5
+    printf 'GOOGLE_HEALTH_ENABLED=%q\n' false
+    printf 'VITE_API_PROXY_TARGET=%q\n' "http://${LOOPBACK_HOST}:${API_PORT}"
+  } >"$temporary"
+  chmod 600 "$temporary"
+  mv -f "$temporary" "$RUNTIME_ENV"
+}
+
+load_runtime_env() {
+  ensure_private_file "$RUNTIME_ENV"
+  set -a
+  # shellcheck disable=SC1090
+  source "$RUNTIME_ENV"
+  set +a
+}
+
+runtime_status() {
+  "$PYTHON_BIN" "$RUNTIME_HELPER" status --metadata-dir "$METADATA_DIR" --name "$1"
+}
+
+runtime_forget_dead() {
+  "$PYTHON_BIN" "$RUNTIME_HELPER" forget-dead --metadata-dir "$METADATA_DIR" --name "$1"
+}
+
+is_owned_running() {
+  local name="$1"
+  if runtime_status "$name"; then
+    return 0
+  else
+    local status=$?
+    if (( status == 3 )); then
+      return 1
+    fi
+    return "$status"
+  fi
+}
+
+port_is_unused() {
+  local port="$1"
+  "$PYTHON_BIN" "$RUNTIME_HELPER" assert-loopback-port \
+    --host "$LOOPBACK_HOST" --port "$port" >/dev/null \
+    || die "port $port is unavailable or could not be verified; no process was stopped"
+}
+
+ensure_service_port_available_or_owned() {
+  local name="$1"
+  local port="$2"
+  local service_status
+  if is_owned_running "$name" >/dev/null; then
+    return 0
+  else
+    service_status=$?
+  fi
+  (( service_status == 1 )) || return "$service_status"
+  port_is_unused "$port"
+}
+
+assert_owned_service_after_readiness() {
+  local name="$1"
+  runtime_status "$name" >/dev/null \
+    || die "$name readiness was not confirmed for an owned running process"
+}
+
+initialize_postgres_cluster() {
+  [[ ! -L "$PGDATA" ]] || die "the PostgreSQL data directory must not be a symbolic link"
+  if [[ ! -f "$PGDATA/PG_VERSION" ]]; then
+    [[ ! -e "$PGDATA" || -d "$PGDATA" ]] || die "the PostgreSQL data path is not a directory"
+    mkdir -p "$PGDATA"
+    chmod 700 "$PGDATA"
+    "$INITDB" -D "$PGDATA" --username="$PG_OWNER" --auth-local=trust --auth-host=trust --no-locale --encoding=UTF8 \
+      >>"$LOG_DIR/postgres.log" 2>&1
+  fi
+  [[ -f "$PGDATA/PG_VERSION" && ! -L "$PGDATA/PG_VERSION" ]] || die "owned PostgreSQL cluster is incomplete"
+}
+
+start_postgres() {
+  if is_owned_running postgres; then
+    "$PG_CTL" status -D "$PGDATA" >/dev/null 2>&1 || die "PostgreSQL metadata is running but its data directory is not"
+    return
+  else
+    local status=$?
+    (( status == 1 )) || return "$status"
+  fi
+  runtime_forget_dead postgres >/dev/null 2>&1 || true
+  port_is_unused "$PG_PORT"
+  "$PG_CTL" -D "$PGDATA" -l "$LOG_DIR/postgres.log" -w start \
+    -o "-h ${LOOPBACK_HOST} -p ${PG_PORT}" >>"$LOG_DIR/postgres.log" 2>&1
+  local pid
+  pid="$(sed -n '1p' "$PGDATA/postmaster.pid")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || die "owned PostgreSQL cluster did not provide a valid PID"
+  if ! "$PYTHON_BIN" "$RUNTIME_HELPER" record-existing \
+    --metadata-dir "$METADATA_DIR" \
+    --name postgres \
+    --pid "$pid" \
+    --cwd "$PGDATA" \
+    --data-directory "$PGDATA"; then
+    "$PG_CTL" -D "$PGDATA" -m fast -w stop >/dev/null 2>&1 || true
+    die "owned PostgreSQL process could not be safely recorded"
+  fi
+}
+
+stop_postgres() {
+  if is_owned_running postgres; then
+    :
+  else
+    local status=$?
+    (( status == 1 )) && return 0
+    return "$status"
+  fi
+  "$PG_CTL" status -D "$PGDATA" >/dev/null 2>&1 || die "PostgreSQL data directory no longer matches its owned metadata"
+  "$PG_CTL" -D "$PGDATA" -m fast -w stop >>"$LOG_DIR/postgres.log" 2>&1
+  runtime_forget_dead postgres >/dev/null
+}
+
+ensure_database() {
+  local role_exists database_exists
+  role_exists="$("$PSQL" -h "$LOOPBACK_HOST" -p "$PG_PORT" -U "$PG_OWNER" -d postgres -Atqc \
+    "SELECT 1 FROM pg_roles WHERE rolname = '${APP_DB_ROLE}'")"
+  if [[ "$role_exists" != 1 ]]; then
+    "$PSQL" -h "$LOOPBACK_HOST" -p "$PG_PORT" -U "$PG_OWNER" -d postgres -v ON_ERROR_STOP=1 -c \
+      "CREATE ROLE ${APP_DB_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT"
+  fi
+  database_exists="$("$PSQL" -h "$LOOPBACK_HOST" -p "$PG_PORT" -U "$PG_OWNER" -d postgres -Atqc \
+    "SELECT 1 FROM pg_database WHERE datname = '${APP_DB_NAME}'")"
+  if [[ "$database_exists" != 1 ]]; then
+    "$CREATEDB" -h "$LOOPBACK_HOST" -p "$PG_PORT" -U "$PG_OWNER" -O "$APP_DB_ROLE" "$APP_DB_NAME"
+  fi
+}
+
+ensure_test_database() {
+  local database_exists
+  database_exists="$("$PSQL" -h "$LOOPBACK_HOST" -p "$PG_PORT" -U "$PG_OWNER" -d postgres -Atqc \
+    "SELECT 1 FROM pg_database WHERE datname = '${TEST_DB_NAME}'")"
+  if [[ "$database_exists" != 1 ]]; then
+    "$CREATEDB" -h "$LOOPBACK_HOST" -p "$PG_PORT" -U "$PG_OWNER" -O "$APP_DB_ROLE" "$TEST_DB_NAME"
+  fi
+}
+
+run_backend() {
+  [[ -x "$VENV_DIR/bin/python" ]] || die "backend virtual environment is missing; run bootstrap"
+  (
+    cd "$ROOT/backend"
+    "$VENV_DIR/bin/python" "$@"
+  )
+}
+
+run_backend_tool() {
+  [[ -x "$VENV_DIR/bin/$1" ]] || die "backend tool is missing; run bootstrap"
+  local tool="$1"
+  shift
+  (
+    cd "$ROOT/backend"
+    "$VENV_DIR/bin/$tool" "$@"
+  )
+}
+
+wait_for_http() {
+  local url="$1"
+  local label="$2"
+  local attempt
+  for attempt in $(seq 1 120); do
+    if /usr/bin/curl --fail --silent --show-error "$url" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  die "$label did not become ready; inspect its private log under .local/stage5-native/logs"
+}
+
+sync_dependencies() {
+  resolve_python
+  resolve_uv
+  resolve_node
+  export UV_CACHE_DIR="$CACHE_DIR/uv"
+  export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
+  ensure_private_directory "$CACHE_DIR/uv" "the uv cache directory"
+  ensure_private_directory "$CACHE_DIR/pnpm-store" "the pnpm cache directory"
+  "$UV_BIN" sync --frozen --project "$ROOT/backend" --python "$PYTHON_BIN"
+  PATH="$(dirname "$NODE_BIN"):$PATH" \
+    "$PNPM_BIN" --dir "$ROOT/frontend" --store-dir "$CACHE_DIR/pnpm-store" install --frozen-lockfile
+}
+
+bootstrap() {
+  initialize_paths
+  check_workspace_space
+  resolve_postgres
+  sync_dependencies
+  initialize_postgres_cluster
+  start_postgres
+  ensure_database
+  write_runtime_env
+  load_runtime_env
+  run_backend_tool alembic upgrade head
+  run_backend_tool fieldwork demo-bootstrap
+  printf 'bootstrap: synthetic demo data is ready at http://%s:%s\n' "$LOOPBACK_HOST" "$WEB_PORT"
+}
+
+start_services() {
+  initialize_paths
+  resolve_python
+  resolve_postgres
+  resolve_node
+  load_runtime_env
+  start_postgres
+  [[ -x "$VENV_DIR/bin/python" ]] || die "backend virtual environment is missing; run bootstrap"
+  [[ -f "$ROOT/frontend/node_modules/vite/bin/vite.js" ]] || die "frontend dependencies are missing; run bootstrap"
+
+  start_api
+  start_worker
+  start_web
+  printf 'start: API %s, web %s\n' "http://${LOOPBACK_HOST}:${API_PORT}" "http://${LOOPBACK_HOST}:${WEB_PORT}"
+}
+
+start_api() {
+  ensure_service_port_available_or_owned api "$API_PORT"
+  "$PYTHON_BIN" "$RUNTIME_HELPER" start \
+    --metadata-dir "$METADATA_DIR" \
+    --name api \
+    --cwd "$ROOT/backend" \
+    --log "$LOG_DIR/api.log" \
+    -- "$VENV_DIR/bin/python" -m uvicorn app.main:app --host "$LOOPBACK_HOST" --port "$API_PORT" --no-access-log
+  wait_for_http "http://${LOOPBACK_HOST}:${API_PORT}/api/ready" api
+  assert_owned_service_after_readiness api
+}
+
+start_worker() {
+  "$PYTHON_BIN" "$RUNTIME_HELPER" start \
+    --metadata-dir "$METADATA_DIR" \
+    --name worker \
+    --cwd "$ROOT/backend" \
+    --log "$LOG_DIR/worker.log" \
+    -- "$VENV_DIR/bin/fieldwork" worker loop --poll-seconds 2
+}
+
+start_web() {
+  ensure_service_port_available_or_owned web "$WEB_PORT"
+  "$PYTHON_BIN" "$RUNTIME_HELPER" start \
+    --metadata-dir "$METADATA_DIR" \
+    --name web \
+    --cwd "$ROOT/frontend" \
+    --log "$LOG_DIR/web.log" \
+    -- "$NODE_BIN" "$ROOT/frontend/node_modules/vite/bin/vite.js" --host "$LOOPBACK_HOST" --port "$WEB_PORT" --strictPort
+  wait_for_http "http://${LOOPBACK_HOST}:${WEB_PORT}" web
+  assert_owned_service_after_readiness web
+}
+
+status_services() {
+  initialize_paths
+  resolve_python
+  local name result=0
+  for name in postgres api worker web; do
+    if runtime_status "$name"; then
+      :
+    else
+      local status=$?
+      if (( status != 3 )); then
+        result="$status"
+      fi
+    fi
+  done
+  if /usr/bin/curl --fail --silent --show-error "http://${LOOPBACK_HOST}:${API_PORT}/api/ready" >/dev/null 2>&1; then
+    printf 'readiness: ready\n'
+  else
+    printf 'readiness: unavailable\n'
+  fi
+  return "$result"
+}
+
+stop_services() {
+  initialize_paths
+  resolve_python
+  resolve_postgres
+  "$PYTHON_BIN" "$RUNTIME_HELPER" stop-many \
+    --metadata-dir "$METADATA_DIR" --name api --name worker
+  "$PYTHON_BIN" "$RUNTIME_HELPER" stop --metadata-dir "$METADATA_DIR" --name web
+  stop_postgres
+}
+
+run_tests() {
+  initialize_paths
+  check_workspace_space
+  resolve_python
+  resolve_postgres
+  resolve_node
+  resolve_uv
+  sync_dependencies
+  initialize_postgres_cluster
+  start_postgres
+  ensure_database
+  ensure_test_database
+  write_runtime_env
+  load_runtime_env
+  export TMPDIR="$TMP_DIR"
+  ensure_private_directory "$LOCAL_ROOT/pytest" "the pytest temporary directory"
+  ensure_private_directory "$LOCAL_ROOT/test-private-data" "the test private data directory"
+  export TEST_DATABASE_URL="postgresql+psycopg://${APP_DB_ROLE}@${LOOPBACK_HOST}:${PG_PORT}/${TEST_DB_NAME}"
+  # Tests must not inherit the running synthetic demo's application settings.
+  # In particular, production guard tests need DEMO_MODE=false, and temporary
+  # fixture files must never be written into the rehearsal's live private root.
+  export APP_ENV=test
+  export DATABASE_URL="$TEST_DATABASE_URL"
+  export ALLOWED_ORIGINS='["http://testserver"]'
+  export PUBLIC_WEB_ORIGIN=http://testserver
+  unset COOKIE_SECURE
+  export DEMO_MODE=false
+  export PRIVATE_STORAGE_ROOT="$LOCAL_ROOT/test-private-data"
+  run_backend_tool pytest --basetemp "$LOCAL_ROOT/pytest" -q
+  run_backend_tool ruff format --check .
+  run_backend_tool ruff check .
+  PATH="$(dirname "$NODE_BIN"):$PATH" \
+    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$CACHE_DIR/pnpm-store" test
+  PATH="$(dirname "$NODE_BIN"):$PATH" \
+    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$CACHE_DIR/pnpm-store" typecheck
+  PATH="$(dirname "$NODE_BIN"):$PATH" \
+    "$PNPM_BIN" --dir "$ROOT/frontend" --config.store-dir="$CACHE_DIR/pnpm-store" build
+}
+
+backup() {
+  [[ $# -eq 1 ]] || die "usage: scripts/fieldwork backup <name>"
+  initialize_paths
+  resolve_python
+  resolve_postgres
+  load_runtime_env
+  start_postgres
+  [[ -f "$BACKUP_HELPER" ]] || die "backup helper is missing"
+  local api_was_running=0 worker_was_running=0 status
+  if is_owned_running api; then
+    api_was_running=1
+  else
+    status=$?
+    (( status == 1 )) || return "$status"
+  fi
+  if is_owned_running worker; then
+    worker_was_running=1
+  else
+    status=$?
+    (( status == 1 )) || return "$status"
+  fi
+  if (( api_was_running || worker_was_running )); then
+    "$PYTHON_BIN" "$RUNTIME_HELPER" stop-many \
+      --metadata-dir "$METADATA_DIR" --name api --name worker
+  fi
+
+  local backup_status=0
+  if "$PYTHON_BIN" "$BACKUP_HELPER" create \
+    --backup-root "$BACKUP_ROOT" \
+    --name "$1" \
+    --private-root "$PRIVATE_ROOT" \
+    --repository-root "$ROOT" \
+    --database-name "$APP_DB_NAME" \
+    --application-role "$APP_DB_ROLE" \
+    --host "$LOOPBACK_HOST" \
+    --port "$PG_PORT" \
+    --pg-dump "$PG_DUMP" \
+    --psql "$PSQL"; then
+    :
+  else
+    backup_status=$?
+  fi
+
+  if (( api_was_running )); then
+    start_api
+  fi
+  if (( worker_was_running )); then
+    start_worker
+  fi
+  return "$backup_status"
+}
+
+restore() {
+  [[ $# -eq 3 ]] || die "usage: scripts/fieldwork restore <backup> <fitbit_restore_database> <storage-name>"
+  initialize_paths
+  resolve_python
+  resolve_postgres
+  load_runtime_env
+  [[ -f "$BACKUP_HELPER" ]] || die "backup helper is missing"
+  "$PYTHON_BIN" "$BACKUP_HELPER" restore \
+    --backup-root "$BACKUP_ROOT" \
+    --backup-name "$1" \
+    --restore-root "$RESTORE_ROOT" \
+    --database-name "$2" \
+    --storage-name "$3" \
+    --pg-restore "$PG_RESTORE" \
+    --psql "$PSQL" \
+    --createdb "$CREATEDB" \
+    --host "$LOOPBACK_HOST" \
+    --port "$PG_PORT" \
+    --owner "$PG_OWNER" \
+    --application-role "$APP_DB_ROLE"
+}
+
+main() {
+  local command="${1:-help}"
+  shift || true
+  case "$command" in
+    help|-h|--help) help ;;
+    bootstrap) [[ $# -eq 0 ]] || die "bootstrap takes no arguments"; bootstrap ;;
+    dev) [[ $# -eq 0 ]] || die "dev takes no arguments"; bootstrap; start_services ;;
+    start) [[ $# -eq 0 ]] || die "start takes no arguments"; start_services ;;
+    status) [[ $# -eq 0 ]] || die "status takes no arguments"; status_services ;;
+    stop) [[ $# -eq 0 ]] || die "stop takes no arguments"; stop_services ;;
+    test) [[ $# -eq 0 ]] || die "test takes no arguments"; run_tests ;;
+    backup) backup "$@" ;;
+    restore) restore "$@" ;;
+    *) die "unknown command '$command'; run scripts/fieldwork help" ;;
+  esac
+}
+
+main "$@"

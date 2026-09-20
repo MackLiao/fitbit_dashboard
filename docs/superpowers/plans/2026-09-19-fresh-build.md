@@ -1,5 +1,9 @@
 # Fitbit Research Workspace implementation plan
 
+> **Current status:** This is the original staged plan. For executed evidence,
+> remaining recovery/review work, and current mock-provider limits, see the
+> [handoff](../../HANDOFF.md) and [validation record](../../VALIDATION.md).
+
 > **For agentic workers:** Use superpowers:subagent-driven-development. Terra max implements each stage; Astra xhigh performs separate specification and quality reviews. The user approved execution and routine implementation decisions. Work locally without publishing.
 
 **Goal:** Deliver a complete, usable local research application, meaningful automated tests, and a lab deployment package, with clearly labeled synthetic data and a mock Google provider.

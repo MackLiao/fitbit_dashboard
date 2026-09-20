@@ -1,5 +1,11 @@
 # Fresh Fitbit research platform — proposed direction
 
+> **Current status:** This is historical product-direction context. See the
+> [handoff](../HANDOFF.md) and [validation record](../VALIDATION.md) for the
+> implemented local scope and evidence. The current delivery uses mock data;
+> live Google OAuth, token storage, transport, and worker synchronization remain
+> unimplemented and unverified.
+
 Status: product and architecture direction approved by the user on 2026-09-19. Confirmed decisions: fresh architecture, UI, and experience; uploads and automatic synchronization at launch; deployment on a lab-managed server with a secure access URL; steps, heart rate, and sleep, including available intraday and sleep-stage detail. The user intends an overnight implementation session; integration access, deployment readiness, and remaining operational choices are being clarified in `2026-09-19-overnight-preflight.md`.
 
 Overnight delivery clarification: build the complete local application, tests, and lab deployment package using mock data, as explicitly requested because Google integration credentials are not yet available. The ultimate live-launch scope remains both uploads and automatic synchronization; the overnight delivery must label its mock provider and disclose unverified live Google and actual Takeout compatibility.

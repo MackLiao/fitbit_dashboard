@@ -1,5 +1,11 @@
 # Build contract notes
 
+> **Current status:** This document records external-schema research and future
+> design intent. The delivered local application uses only the clearly labeled
+> mock provider; live Google OAuth, token storage, HTTP transport, and worker
+> synchronization are not implemented or verified. See the [handoff](../HANDOFF.md)
+> and [validation record](../VALIDATION.md) for current scope and evidence.
+
 This is an implementation aid, not evidence of live API or real export validation.
 
 ## Google Health schema check, 2026-09-19

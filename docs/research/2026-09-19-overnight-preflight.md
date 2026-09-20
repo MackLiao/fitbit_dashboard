@@ -1,5 +1,10 @@
 # Overnight implementation preflight
 
+> **Current status:** This is a historical execution brief. The current local
+> delivery and its remaining evidence are tracked in the [handoff](../HANDOFF.md)
+> and [validation record](../VALIDATION.md); mock data remains the only supported
+> provider mode.
+
 Prepared 2026-09-19. The user approved the product and architecture direction and requested that potential blockers and required inputs be clarified before an overnight build. This document is a readiness record and execution brief, not a claim that the application or a scheduled overnight run already exists.
 
 Confirmed delivery target: complete local application, tests, and a lab deployment package. Remote lab deployment is not part of the overnight target; server credentials are not required now.

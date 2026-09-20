@@ -18,7 +18,14 @@ DEMO_CONSENT_NOTICE = (
 class Settings(BaseSettings):
     """Runtime settings loaded only when an application or CLI is created."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        # Configuration errors are routinely rendered into service-manager logs.
+        # A DATABASE_URL may contain a password, so Pydantic must not echo inputs.
+        hide_input_in_errors=True,
+    )
 
     app_name: str = "Fieldwork"
     app_env: Literal["development", "test", "production"] = "development"

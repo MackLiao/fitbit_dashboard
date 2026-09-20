@@ -1,0 +1,205 @@
+name: fieldwork
+
+services:
+  db:
+    image: postgres:16.15-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: fieldwork_init
+      POSTGRES_PASSWORD_FILE: /run/secrets/fieldwork_init_password
+      FIELDWORK_APP_PASSWORD_FILE: /run/secrets/fieldwork_app_password
+      FIELDWORK_RESTORE_PASSWORD_FILE: /run/secrets/fieldwork_restore_password
+    secrets:
+      - fieldwork_init_password
+      - fieldwork_app_password
+      - fieldwork_restore_password
+    volumes:
+      - fieldwork-postgres:/var/lib/postgresql/data
+      - ./initdb/01-create-roles.sh:/docker-entrypoint-initdb.d/01-create-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 10s
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: &application_environment
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://fieldwork_app@db:5432/fieldwork
+      ALLOWED_ORIGINS: '["https://${FIELDWORK_HOSTNAME:?set FIELDWORK_HOSTNAME}"]'
+      PUBLIC_WEB_ORIGIN: https://${FIELDWORK_HOSTNAME:?set FIELDWORK_HOSTNAME}
+      COOKIE_SECURE: "true"
+      DEMO_MODE: "false"
+      GOOGLE_HEALTH_ENABLED: "false"
+      PRIVATE_STORAGE_ROOT: /var/lib/fieldwork/private-data
+      FIELDWORK_PGPASS_SECRET_FILE: /run/secrets/fieldwork_app_pgpass
+    secrets:
+      - fieldwork_app_pgpass
+    volumes:
+      - fieldwork-private:/var/lib/fieldwork/private-data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: *application_environment
+    secrets:
+      - fieldwork_app_pgpass
+    volumes:
+      - fieldwork-private:/var/lib/fieldwork/private-data
+    command: ["fieldwork", "worker", "loop", "--poll-seconds", "2"]
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      FIELDWORK_HOSTNAME: ${FIELDWORK_HOSTNAME:?set FIELDWORK_HOSTNAME}
+    ports:
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - fieldwork-caddy-data:/data
+      - fieldwork-caddy-config:/config
+
+  migrate:
+    profiles: ["maintenance"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    user: "10001:10001"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: *application_environment
+    secrets:
+      - fieldwork_app_pgpass
+    command: ["/opt/fieldwork/deploy/container-migrate.sh"]
+
+  bootstrap-admin:
+    profiles: ["maintenance"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    user: "10001:10001"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *application_environment
+      # Empty until the explicit maintenance command sets it; the command
+      # rejects it before touching the database.
+      FIELDWORK_ADMIN_EMAIL: ${FIELDWORK_ADMIN_EMAIL:-}
+      FIELDWORK_ADMIN_PASSWORD_FILE: /run/secrets/fieldwork_admin_password
+    secrets:
+      - fieldwork_app_pgpass
+      - fieldwork_admin_password
+    command: ["/opt/fieldwork/deploy/container-bootstrap-admin.sh"]
+
+  backup:
+    profiles: ["maintenance"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    user: "10001:10001"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *application_environment
+      # The maintenance command rejects this placeholder unless an immutable
+      # 40-character application revision is supplied.
+      FIELDWORK_APPLICATION_REVISION: ${FIELDWORK_APPLICATION_REVISION:-invalid-unset}
+    secrets:
+      - fieldwork_app_pgpass
+    volumes:
+      - fieldwork-private:/var/lib/fieldwork/private-data:ro
+      - fieldwork-backups:/var/lib/fieldwork/backups
+    command: ["/opt/fieldwork/deploy/container-backup.sh"]
+
+  restore:
+    profiles: ["maintenance"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    user: "10001:10001"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      FIELDWORK_PGPASS_SECRET_FILE: /run/secrets/fieldwork_restore_pgpass
+    secrets:
+      - fieldwork_restore_pgpass
+    volumes:
+      - fieldwork-backups:/var/lib/fieldwork/backups:ro
+      - fieldwork-restores:/var/lib/fieldwork/restores
+    command: ["/opt/fieldwork/deploy/container-restore.sh"]
+
+  volume-init:
+    profiles: ["maintenance"]
+    image: alpine:3.21
+    user: "0:0"
+    volumes:
+      - fieldwork-private:/volumes/private
+      - fieldwork-backups:/volumes/backups
+      - fieldwork-restores:/volumes/restores
+      - fieldwork-caddy-data:/volumes/caddy-data
+      - fieldwork-caddy-config:/volumes/caddy-config
+    command:
+      - sh
+      - -ec
+      - >-
+        chown -R 10001:10001 /volumes &&
+        chmod 700 /volumes /volumes/private /volumes/backups /volumes/restores
+        /volumes/caddy-data /volumes/caddy-config
+
+secrets:
+  fieldwork_init_password:
+    file: ${FIELDWORK_INIT_PASSWORD_FILE:?set FIELDWORK_INIT_PASSWORD_FILE}
+  fieldwork_app_password:
+    file: ${FIELDWORK_APP_PASSWORD_FILE:?set FIELDWORK_APP_PASSWORD_FILE}
+  fieldwork_restore_password:
+    file: ${FIELDWORK_RESTORE_PASSWORD_FILE:?set FIELDWORK_RESTORE_PASSWORD_FILE}
+  fieldwork_app_pgpass:
+    file: ${FIELDWORK_APP_PGPASS_FILE:?set FIELDWORK_APP_PGPASS_FILE}
+  fieldwork_restore_pgpass:
+    file: ${FIELDWORK_RESTORE_PGPASS_FILE:?set FIELDWORK_RESTORE_PGPASS_FILE}
+  fieldwork_admin_password:
+    # Compose interpolates every top-level secret before it selects profiles.
+    # This committed non-secret placeholder keeps ordinary startup usable;
+    # the bootstrap command still requires a real file and email explicitly.
+    file: ${FIELDWORK_ADMIN_PASSWORD_FILE:-./placeholders/maintenance-admin-password}
+
+volumes:
+  fieldwork-postgres:
+  fieldwork-private:
+  fieldwork-backups:
+  fieldwork-restores:
+  fieldwork-caddy-data:
+  fieldwork-caddy-config:

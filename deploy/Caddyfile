@@ -1,0 +1,32 @@
+{
+	admin off
+	http_port 8080
+	https_port 8443
+}
+
+{$FIELDWORK_HOSTNAME} {
+	# Do not emit request URLs: invitation tokens arrive in a query string before
+	# the single-page application can scrub them from browser history.
+	log {
+		output discard
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+		Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'"
+	}
+
+	# `handle` blocks are mutually exclusive. This prevents Caddy's normal
+	# directive sorting from sending an /api request through SPA try_files first.
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

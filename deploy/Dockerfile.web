@@ -1,0 +1,19 @@
+FROM node:24-bookworm-slim AS build
+
+WORKDIR /build
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN corepack enable && pnpm install --frozen-lockfile
+COPY frontend ./
+RUN pnpm build
+
+FROM caddy:2.11.4-alpine
+
+RUN addgroup -S -g 10001 fieldwork \
+    && adduser -S -D -H -u 10001 -G fieldwork fieldwork \
+    && mkdir -p /srv /data /config \
+    && chown -R fieldwork:fieldwork /srv /data /config
+COPY --chown=fieldwork:fieldwork deploy/Caddyfile /etc/caddy/Caddyfile
+COPY --from=build --chown=fieldwork:fieldwork /build/dist /srv
+
+USER fieldwork
+EXPOSE 8080 8443

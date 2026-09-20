@@ -1,5 +1,10 @@
 # Fitbit dashboard repository reuse review
 
+> **Current status:** This is a historical source review. Fieldwork was built
+> as a fresh application: no legacy runtime, data migration, or copied legacy
+> implementation is part of the current delivery. See the [handoff](../HANDOFF.md)
+> and [validation record](../VALIDATION.md) for the current scope and evidence.
+
 Reviewed 2026-09-19 to inform brainstorming for a fresh application. These are recommendations, not an approved implementation specification.
 
 ## Scope and evidence

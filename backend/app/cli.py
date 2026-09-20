@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import getpass
+import os
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -19,6 +22,7 @@ from app.models import (
     Study,
     User,
 )
+from app.schemas import MAX_PASSWORD_LENGTH
 from app.security import hash_password, normalize_email, record_audit
 from app.worker import run_worker_drain, run_worker_loop, run_worker_once
 
@@ -102,12 +106,46 @@ def generate_sample_archive(settings: Settings, *, output: Path, seed: str = "sa
     output.write_bytes(build_sample_archive(seed=seed))
 
 
+def _bootstrap_admin_password(args: argparse.Namespace) -> str:
+    """Read a real administrator password without placing it in process arguments."""
+
+    if args.password_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    elif args.password_env:
+        password = os.environ.get(args.password_env)
+        if password is None:
+            raise ValueError("The requested administrator password environment variable is unset.")
+    else:
+        password = getpass.getpass("Fieldwork administrator password: ")
+    if not password:
+        raise ValueError("Administrator password input must not be empty.")
+    if len(password) > MAX_PASSWORD_LENGTH:
+        raise ValueError(
+            f"Administrator password input must not exceed {MAX_PASSWORD_LENGTH} characters."
+        )
+    return password
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Fieldwork local administration commands")
+    parser = argparse.ArgumentParser(
+        description="Fieldwork local administration commands", allow_abbrev=False
+    )
     commands = parser.add_subparsers(dest="command", required=True)
-    admin = commands.add_parser("bootstrap-admin", help="Create or ensure a global administrator")
+    admin = commands.add_parser(
+        "bootstrap-admin", help="Create or ensure a global administrator", allow_abbrev=False
+    )
     admin.add_argument("--email", required=True)
-    admin.add_argument("--password", required=True)
+    password_source = admin.add_mutually_exclusive_group()
+    password_source.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="Read one administrator password line from standard input.",
+    )
+    password_source.add_argument(
+        "--password-env",
+        metavar="VARIABLE",
+        help="Read the administrator password from a protected environment variable.",
+    )
     demo = commands.add_parser(
         "demo-bootstrap", help="Create the fixed 100-participant synthetic demonstration"
     )
@@ -140,7 +178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     settings = get_settings()
     if args.command == "bootstrap-admin":
-        bootstrap_admin(settings, email=args.email, password=args.password)
+        bootstrap_admin(settings, email=args.email, password=_bootstrap_admin_password(args))
         print("Administrator bootstrap completed.")
     elif args.command == "demo-bootstrap":
         report = bootstrap_demo(settings, password=args.password)
