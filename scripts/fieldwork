@@ -6,6 +6,7 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+FIELDWORK_SCRIPT="$SCRIPT_DIR/fieldwork"
 DEFAULT_LOCAL_ROOT="$ROOT/.local/stage5-native"
 LOCAL_ROOT_INPUT="${FIELDWORK_LOCAL_ROOT:-$DEFAULT_LOCAL_ROOT}"
 
@@ -91,12 +92,15 @@ ensure_private_directory() {
   chmod 700 "$candidate"
 }
 
-initialize_paths() {
+validate_local_root_input() {
   case "$LOCAL_ROOT_INPUT" in
     "$ROOT/.local"|"$ROOT/.local"/*) ;;
     *) die "FIELDWORK_LOCAL_ROOT must remain beneath this checkout's .local directory" ;;
   esac
-  ensure_private_directory "$LOCAL_ROOT_INPUT" "the private runtime root"
+  assert_no_symlink_components "$LOCAL_ROOT_INPUT" "the private runtime root"
+}
+
+set_runtime_paths() {
   LOCAL_ROOT="$LOCAL_ROOT_INPUT"
 
   STATE_DIR="$LOCAL_ROOT/runtime"
@@ -112,6 +116,12 @@ initialize_paths() {
   RUNTIME_ENV="$STATE_DIR/runtime.env"
   RUNTIME_HELPER="$ROOT/scripts/runtime.py"
   BACKUP_HELPER="$ROOT/scripts/backup.py"
+}
+
+initialize_paths() {
+  validate_local_root_input
+  set_runtime_paths
+  ensure_private_directory "$LOCAL_ROOT_INPUT" "the private runtime root"
 
   local private_directory
   for private_directory in \
@@ -119,6 +129,14 @@ initialize_paths() {
     "$VENV_DIR" "$PGDATA" "$PRIVATE_ROOT" "$BACKUP_ROOT" "$RESTORE_ROOT"; do
     ensure_private_directory "$private_directory" "a private runtime directory"
   done
+  validate_port "$PG_PORT"
+  validate_port "$API_PORT"
+  validate_port "$WEB_PORT"
+}
+
+initialize_status_paths() {
+  validate_local_root_input
+  set_runtime_paths
   validate_port "$PG_PORT"
   validate_port "$API_PORT"
   validate_port "$WEB_PORT"
@@ -490,7 +508,7 @@ start_web() {
 }
 
 status_services() {
-  initialize_paths
+  initialize_status_paths
   resolve_python
   local name result=0
   for name in postgres api worker web; do
@@ -634,9 +652,22 @@ restore() {
     --application-role "$APP_DB_ROLE"
 }
 
-main() {
-  local command="${1:-help}"
-  shift || true
+verify_operation_lock_context() {
+  local expected_token="${FIELDWORK_OPERATION_LOCK_TOKEN:-}"
+  [[ -n "$expected_token" ]] || die "native mutation must be launched through its operation lock"
+  local received_token=""
+  if ! IFS= read -r -u 9 received_token; then
+    die "native operation lock handshake could not be verified"
+  fi
+  exec 9<&-
+  [[ "$received_token" == "$expected_token" ]] \
+    || die "native operation lock handshake could not be verified"
+  unset FIELDWORK_OPERATION_LOCK_TOKEN
+}
+
+dispatch_command() {
+  local command="$1"
+  shift
   case "$command" in
     help|-h|--help) help ;;
     bootstrap) [[ $# -eq 0 ]] || die "bootstrap takes no arguments"; bootstrap ;;
@@ -647,6 +678,45 @@ main() {
     test) [[ $# -eq 0 ]] || die "test takes no arguments"; run_tests ;;
     backup) backup "$@" ;;
     restore) restore "$@" ;;
+    *) die "unknown command '$command'; run scripts/fieldwork help" ;;
+  esac
+}
+
+run_locked_mutation() {
+  local command="$1"
+  shift
+  # This preflight performs only lexical/symlink validation and Python discovery.
+  # The runtime wrapper acquires the directory lock before initialize_paths,
+  # dependency work, database setup, or any backup quiescing can begin.
+  validate_local_root_input
+  resolve_python
+  exec "$PYTHON_BIN" "$ROOT/scripts/runtime.py" with-operation-lock \
+    --lock-dir "$LOCAL_ROOT_INPUT/runtime" -- \
+    "$FIELDWORK_SCRIPT" --operation-lock-child "$command" "$@"
+}
+
+main() {
+  local command="${1:-help}"
+  shift || true
+  case "$command" in
+    help|-h|--help|status)
+      dispatch_command "$command" "$@"
+      ;;
+    bootstrap|dev|start|stop|test|backup|restore)
+      run_locked_mutation "$command" "$@"
+      ;;
+    --operation-lock-child)
+      [[ $# -ge 1 ]] || die "native operation lock command is missing"
+      local locked_command="$1"
+      shift
+      verify_operation_lock_context
+      case "$locked_command" in
+        bootstrap|dev|start|stop|test|backup|restore)
+          dispatch_command "$locked_command" "$@"
+          ;;
+        *) die "native operation lock command is invalid" ;;
+      esac
+      ;;
     *) die "unknown command '$command'; run scripts/fieldwork help" ;;
   esac
 }

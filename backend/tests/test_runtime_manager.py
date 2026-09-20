@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +57,185 @@ def _assert_process_stopped(pid: int) -> None:
         time.sleep(0.05)
     os.kill(pid, signal.SIGKILL)
     raise AssertionError("runtime manager did not stop its matching child process")
+
+
+def _runtime_module():
+    spec = importlib.util.spec_from_file_location("fieldwork_runtime_test", RUNTIME_HELPER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _cleanup_known_fixture_processes(pids: list[int], tmp_path: Path) -> None:
+    """Signal only matching fixture children, never a bare PID that could be reused."""
+
+    runtime = _runtime_module()
+    alive: list[int] = []
+    for pid in pids:
+        try:
+            identity = runtime._identity(pid)
+        except (runtime.MissingProcess, runtime.RuntimeErrorSafe):
+            continue
+        if (
+            identity.cwd != str(tmp_path.resolve())
+            or "time.sleep(30)" not in identity.process_command
+        ):
+            continue
+        os.kill(pid, signal.SIGTERM)
+        alive.append(pid)
+    time.sleep(0.1)
+    for pid in alive:
+        try:
+            identity = runtime._identity(pid)
+        except (runtime.MissingProcess, runtime.RuntimeErrorSafe):
+            continue
+        if (
+            identity.cwd != str(tmp_path.resolve())
+            or "time.sleep(30)" not in identity.process_command
+        ):
+            continue
+        os.kill(pid, signal.SIGKILL)
+
+
+def _write_racing_runtime_wrapper(tmp_path: Path) -> Path:
+    """Synchronize the test-only metadata check without modifying runtime production code."""
+
+    wrapper = tmp_path / "race-runtime-start.py"
+    wrapper.write_text(
+        "import importlib.util\n"
+        "import os\n"
+        "from pathlib import Path\n"
+        "import sys\n"
+        "import time\n\n"
+        "runtime_path = Path(os.environ['FIELDWORK_TEST_RUNTIME'])\n"
+        "spec = importlib.util.spec_from_file_location('race_runtime', runtime_path)\n"
+        "runtime = importlib.util.module_from_spec(spec)\n"
+        "sys.modules[spec.name] = runtime\n"
+        "spec.loader.exec_module(runtime)\n"
+        "metadata_path = Path(os.environ['FIELDWORK_TEST_METADATA'])\n"
+        "barrier = Path(os.environ['FIELDWORK_TEST_BARRIER'])\n"
+        "original_exists = Path.exists\n"
+        "gated = False\n\n"
+        "def synchronized_exists(path):\n"
+        "    global gated\n"
+        "    exists = original_exists(path)\n"
+        "    if path == metadata_path and not exists and not gated:\n"
+        "        gated = True\n"
+        "        (barrier / f'arrived-{os.getpid()}').write_text('arrived\\n')\n"
+        "        deadline = time.monotonic() + 0.5\n"
+        "        while len(list(barrier.glob('arrived-*'))) < 2 and time.monotonic() < deadline:\n"
+        "            time.sleep(0.01)\n"
+        "    return exists\n\n"
+        "runtime.Path.exists = synchronized_exists\n"
+        "raise SystemExit(runtime.main(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    return wrapper
+
+
+def test_runtime_manager_serializes_concurrent_same_name_admission(tmp_path) -> None:
+    """Two invocations must not publish competing ownership for one service name."""
+
+    metadata_dir = tmp_path / "metadata"
+    log_dir = tmp_path / "logs"
+    barrier = tmp_path / "barrier"
+    metadata_dir.mkdir(mode=0o700)
+    log_dir.mkdir(mode=0o700)
+    barrier.mkdir(mode=0o700)
+    wrapper = _write_racing_runtime_wrapper(tmp_path)
+    command = [
+        sys.executable,
+        str(wrapper),
+        "start",
+        "--metadata-dir",
+        str(metadata_dir),
+        "--name",
+        "concurrent-sleeper",
+        "--cwd",
+        str(tmp_path),
+        "--log",
+        str(log_dir / "sleeper.log"),
+        "--",
+        sys.executable,
+        "-c",
+        "import time\ntime.sleep(30)",
+    ]
+    environment = {
+        **os.environ,
+        "FIELDWORK_TEST_RUNTIME": str(RUNTIME_HELPER),
+        "FIELDWORK_TEST_METADATA": str(metadata_dir / "concurrent-sleeper.json"),
+        "FIELDWORK_TEST_BARRIER": str(barrier),
+    }
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(subprocess.run, command, capture_output=True, env=environment, text=True)
+            for _ in range(2)
+        ]
+        starts = [future.result(timeout=10) for future in futures]
+    started_pids = [
+        int(match.group(1))
+        for result in starts
+        if (match := re.search(r"started \(pid (\d+)\)", result.stdout))
+    ]
+    record_path = metadata_dir / "concurrent-sleeper.json"
+    try:
+        assert [result.returncode for result in starts] == [0, 0]
+        assert len(started_pids) == 1
+        assert sum("already running" in result.stdout for result in starts) == 1
+
+        record = json.loads(record_path.read_text())
+        assert record["pid"] == started_pids[0]
+        stopped = _runtime(
+            "stop",
+            "--metadata-dir",
+            str(metadata_dir),
+            "--name",
+            "concurrent-sleeper",
+        )
+        assert stopped.returncode == 0, stopped.stderr
+        _assert_process_stopped(started_pids[0])
+        assert not record_path.exists()
+    finally:
+        _cleanup_known_fixture_processes(started_pids, tmp_path)
+
+
+def test_runtime_manager_releases_admission_lock_after_a_start_failure(tmp_path) -> None:
+    metadata_dir = tmp_path / "metadata"
+    log_dir = tmp_path / "logs"
+    failed = _runtime(
+        "start",
+        "--metadata-dir",
+        str(metadata_dir),
+        "--name",
+        "failed-sleeper",
+        "--cwd",
+        str(tmp_path),
+        "--log",
+        str(log_dir / "sleeper.log"),
+        "--",
+        sys.executable,
+        "-c",
+        "pass",
+    )
+    assert failed.returncode != 0
+    assert not (metadata_dir / "failed-sleeper.json").exists()
+
+    record_path, pid, _ = _start_sleeper(tmp_path, "failed-sleeper")
+    try:
+        stopped = _runtime(
+            "stop",
+            "--metadata-dir",
+            str(metadata_dir),
+            "--name",
+            "failed-sleeper",
+        )
+        assert stopped.returncode == 0, stopped.stderr
+        _assert_process_stopped(pid)
+        assert not record_path.exists()
+    finally:
+        _cleanup_known_fixture_processes([pid], tmp_path)
 
 
 def test_runtime_manager_stops_only_a_matching_recorded_process(tmp_path) -> None:
@@ -155,6 +337,31 @@ def test_runtime_manager_rejects_symlinked_metadata_or_log_roots_without_touchin
         "api",
     )
     assert metadata_refused.returncode != 0
+    assert external.stat().st_mode & 0o777 == 0o755
+    assert not list(external.iterdir())
+
+
+def test_runtime_manager_rejects_a_symlinked_operation_lock_without_touching_target(
+    tmp_path,
+) -> None:
+    external = tmp_path / "external-operation-lock"
+    external.mkdir(mode=0o755)
+    external.chmod(0o755)
+    lock_link = tmp_path / "operation-lock-link"
+    lock_link.symlink_to(external, target_is_directory=True)
+
+    refused = _runtime(
+        "with-operation-lock",
+        "--lock-dir",
+        str(lock_link),
+        "--",
+        sys.executable,
+        "-c",
+        "pass",
+    )
+
+    assert refused.returncode != 0
+    assert "symbolic link" in refused.stderr
     assert external.stat().st_mode & 0o777 == 0o755
     assert not list(external.iterdir())
 

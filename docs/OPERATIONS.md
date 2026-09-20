@@ -75,6 +75,17 @@ Use readiness for service launch checks.
 PostgreSQL-backed backend suite, Ruff formatting/lint, frontend tests,
 typechecking, and a production frontend build. It does not use SQLite.
 
+Native mutations are serialized independently for each selected local root.
+`bootstrap`, `dev`, `start`, `stop`, `test`, `backup`, and `restore` wait for
+another mutation of that same runtime to finish before they initialize paths,
+change runtime configuration, access its database, or start services. `status`
+remains read-only: it does not create directories or change permissions. The
+operation wrapper retains the lock through backup preflight, writer quiescing,
+dump and private-file snapshot, and service restoration. On SIGINT or SIGTERM,
+it finishes and reaps the protected command before releasing the lock, then
+returns the interrupted status; operators should wait for that result before
+starting another native operation.
+
 ## Administrator bootstrap
 
 Migrations and account creation are explicit. For a non-demo environment, run

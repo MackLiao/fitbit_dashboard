@@ -11,10 +11,12 @@ never become a stop target.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import ipaddress
 import json
 import os
 import re
+import secrets
 import signal
 import socket
 import stat
@@ -22,7 +24,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +34,7 @@ _SERVICE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _METADATA_VERSION = 1
 _STOP_TIMEOUT_SECONDS = 15.0
 _KILL_TIMEOUT_SECONDS = 3.0
+_OPERATION_HANDSHAKE_FD = 9
 
 
 class RuntimeErrorSafe(RuntimeError):
@@ -95,6 +99,11 @@ def _private_directory(raw_path: str) -> Path:
     except FileNotFoundError:
         try:
             path.mkdir(parents=True, mode=0o700)
+        except FileExistsError:
+            # Another owned invocation may have created the directory after our
+            # initial lstat. Re-inspect it below instead of treating that safe
+            # race as a reason to bypass lifecycle serialization.
+            pass
         except OSError as error:
             raise RuntimeErrorSafe("runtime metadata directory cannot be created") from error
         _reject_symlink_components(path, label="runtime metadata directory")
@@ -111,6 +120,79 @@ def _private_directory(raw_path: str) -> Path:
     except OSError as error:
         raise RuntimeErrorSafe("runtime metadata directory cannot be made private") from error
     return path
+
+
+def _existing_private_directory(raw_path: str) -> Path:
+    """Read an existing private metadata directory without changing it."""
+
+    path = _absolute_lexical_path(raw_path)
+    _reject_symlink_components(path, label="runtime metadata directory")
+    try:
+        path_status = path.lstat()
+    except FileNotFoundError as error:
+        raise MissingProcess("no recorded process exists") from error
+    except OSError as error:
+        raise RuntimeErrorSafe("cannot inspect runtime metadata directory") from error
+    if not stat.S_ISDIR(path_status.st_mode):
+        raise RuntimeErrorSafe("runtime metadata directory is not a directory")
+    if path_status.st_mode & 0o077:
+        raise RuntimeErrorSafe("runtime metadata directory is not private")
+    return path
+
+
+def _assert_locked_directory_matches(
+    descriptor: int, path: Path, *, label: str
+) -> None:
+    """Reject a path replacement instead of locking one directory and using another."""
+
+    try:
+        opened_status = os.fstat(descriptor)
+        path_status = path.lstat()
+    except OSError as error:
+        raise RuntimeErrorSafe(f"cannot inspect {label}") from error
+    if (
+        not stat.S_ISDIR(opened_status.st_mode)
+        or not stat.S_ISDIR(path_status.st_mode)
+        or stat.S_ISLNK(path_status.st_mode)
+        or (opened_status.st_dev, opened_status.st_ino)
+        != (path_status.st_dev, path_status.st_ino)
+    ):
+        raise RuntimeErrorSafe(f"{label} changed while it was being locked")
+
+
+@contextmanager
+def _exclusive_private_directory_lock(raw_path: str, *, label: str) -> Iterator[Path]:
+    """Hold an advisory lock on a checked private directory inode.
+
+    The directory itself is the lock object: it cannot leave behind a stale lock
+    file, and the descriptor/inode checks reject a replacement between path
+    validation and lock acquisition. Every Fieldwork lifecycle writer uses this
+    same lock for one metadata or runtime directory.
+    """
+
+    path = _private_directory(raw_path)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        raise RuntimeErrorSafe(f"cannot open {label} safely") from error
+    try:
+        os.set_inheritable(descriptor, False)
+        _assert_locked_directory_matches(descriptor, path, label=label)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        except OSError as error:
+            raise RuntimeErrorSafe(f"cannot lock {label}") from error
+        _assert_locked_directory_matches(descriptor, path, label=label)
+        yield path
+    finally:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(descriptor)
 
 
 def _private_log_path(raw_path: str) -> Path:
@@ -360,73 +442,75 @@ def _stop_identity(path: Path, record: dict[str, object]) -> None:
 
 
 def start(args: argparse.Namespace) -> int:
-    metadata_dir = _private_directory(args.metadata_dir)
-    path = _metadata_path(metadata_dir, args.name)
-    if path.exists():
-        try:
-            _matching_identity(_load_record(path))
-        except MissingProcess:
-            path.unlink(missing_ok=True)
-        else:
-            print(f"{args.name}: already running")
-            return 0
+    with _exclusive_private_directory_lock(
+        args.metadata_dir, label="runtime metadata directory"
+    ) as metadata_dir:
+        path = _metadata_path(metadata_dir, args.name)
+        if path.exists():
+            try:
+                _matching_identity(_load_record(path))
+            except MissingProcess:
+                path.unlink(missing_ok=True)
+            else:
+                print(f"{args.name}: already running")
+                return 0
 
-    cwd = Path(args.cwd).resolve()
-    if not cwd.is_dir():
-        raise RuntimeErrorSafe("requested working directory does not exist")
-    log_path = _private_log_path(args.log)
-    command = list(args.command)
-    if command[:1] == ["--"]:
-        command = command[1:]
-    if not command:
-        raise RuntimeErrorSafe("a service command is required")
-    log_flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-    if hasattr(os, "O_NOFOLLOW"):
-        log_flags |= os.O_NOFOLLOW
-    try:
-        descriptor = os.open(log_path, log_flags, 0o600)
-    except OSError as error:
-        raise RuntimeErrorSafe("runtime log path cannot be opened safely") from error
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise RuntimeErrorSafe("runtime log path is not a regular file")
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "a", encoding="utf-8") as log_handle:
-            descriptor = -1
-            child = subprocess.Popen(
-                command,
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                stdout=log_handle,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                close_fds=True,
-            )
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
-    time.sleep(0.05)
-    if child.poll() is not None:
-        raise RuntimeErrorSafe("service exited before its identity could be recorded")
-    try:
-        identity = _identity(child.pid)
-        _write_record(path, name=args.name, identity=identity, command=command)
-    except Exception:
-        child.terminate()
+        cwd = Path(args.cwd).resolve()
+        if not cwd.is_dir():
+            raise RuntimeErrorSafe("requested working directory does not exist")
+        log_path = _private_log_path(args.log)
+        command = list(args.command)
+        if command[:1] == ["--"]:
+            command = command[1:]
+        if not command:
+            raise RuntimeErrorSafe("a service command is required")
+        log_flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+        if hasattr(os, "O_NOFOLLOW"):
+            log_flags |= os.O_NOFOLLOW
         try:
-            child.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=3)
-        raise
-    print(f"{args.name}: started (pid {child.pid})")
-    return 0
+            descriptor = os.open(log_path, log_flags, 0o600)
+        except OSError as error:
+            raise RuntimeErrorSafe("runtime log path cannot be opened safely") from error
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise RuntimeErrorSafe("runtime log path is not a regular file")
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "a", encoding="utf-8") as log_handle:
+                descriptor = -1
+                child = subprocess.Popen(
+                    command,
+                    cwd=cwd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_handle,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+        time.sleep(0.05)
+        if child.poll() is not None:
+            raise RuntimeErrorSafe("service exited before its identity could be recorded")
+        try:
+            identity = _identity(child.pid)
+            _write_record(path, name=args.name, identity=identity, command=command)
+        except Exception:
+            child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=3)
+            raise
+        print(f"{args.name}: started (pid {child.pid})")
+        return 0
 
 
 def status(args: argparse.Namespace) -> int:
-    metadata_dir = _private_directory(args.metadata_dir)
-    path = _metadata_path(metadata_dir, args.name)
     try:
+        metadata_dir = _existing_private_directory(args.metadata_dir)
+        path = _metadata_path(metadata_dir, args.name)
         identity = _matching_identity(_load_record(path))
     except MissingProcess:
         print(f"{args.name}: stopped")
@@ -436,76 +520,84 @@ def status(args: argparse.Namespace) -> int:
 
 
 def stop(args: argparse.Namespace) -> int:
-    metadata_dir = _private_directory(args.metadata_dir)
-    path = _metadata_path(metadata_dir, args.name)
-    try:
-        record = _load_record(path)
-        _stop_identity(path, record)
-    except MissingProcess:
-        path.unlink(missing_ok=True)
-        print(f"{args.name}: already stopped")
+    with _exclusive_private_directory_lock(
+        args.metadata_dir, label="runtime metadata directory"
+    ) as metadata_dir:
+        path = _metadata_path(metadata_dir, args.name)
+        try:
+            record = _load_record(path)
+            _stop_identity(path, record)
+        except MissingProcess:
+            path.unlink(missing_ok=True)
+            print(f"{args.name}: already stopped")
+            return 0
+        print(f"{args.name}: stopped")
         return 0
-    print(f"{args.name}: stopped")
-    return 0
 
 
 def forget_dead(args: argparse.Namespace) -> int:
     """Remove only metadata whose recorded PID has been confirmed absent."""
 
-    metadata_dir = _private_directory(args.metadata_dir)
-    path = _metadata_path(metadata_dir, args.name)
-    try:
-        _matching_identity(_load_record(path))
-    except MissingProcess:
-        path.unlink(missing_ok=True)
-        print(f"{args.name}: no running recorded process")
-        return 0
-    raise RuntimeErrorSafe("refusing to forget metadata for a running process")
+    with _exclusive_private_directory_lock(
+        args.metadata_dir, label="runtime metadata directory"
+    ) as metadata_dir:
+        path = _metadata_path(metadata_dir, args.name)
+        try:
+            _matching_identity(_load_record(path))
+        except MissingProcess:
+            path.unlink(missing_ok=True)
+            print(f"{args.name}: no running recorded process")
+            return 0
+        raise RuntimeErrorSafe("refusing to forget metadata for a running process")
 
 
 def stop_many(args: argparse.Namespace) -> int:
-    metadata_dir = _private_directory(args.metadata_dir)
-    paths_and_records: list[tuple[str, Path, dict[str, object]]] = []
-    for name in args.name:
-        path = _metadata_path(metadata_dir, name)
-        try:
-            record = _load_record(path)
-            _matching_identity(record)
-        except MissingProcess:
-            path.unlink(missing_ok=True)
-            continue
-        paths_and_records.append((name, path, record))
+    with _exclusive_private_directory_lock(
+        args.metadata_dir, label="runtime metadata directory"
+    ) as metadata_dir:
+        paths_and_records: list[tuple[str, Path, dict[str, object]]] = []
+        for name in args.name:
+            path = _metadata_path(metadata_dir, name)
+            try:
+                record = _load_record(path)
+                _matching_identity(record)
+            except MissingProcess:
+                path.unlink(missing_ok=True)
+                continue
+            paths_and_records.append((name, path, record))
 
-    # Validate the whole group before the first signal so backup quiescing
-    # cannot partly stop a service and then discover an unsafe second target.
-    for _, _, record in paths_and_records:
-        _matching_identity(record)
-    for _, _, record in paths_and_records:
-        os.kill(_matching_identity(record).pid, signal.SIGTERM)
-    for name, path, record in paths_and_records:
-        _wait_for_stop(path, record)
-        print(f"{name}: stopped")
-    return 0
+        # Validate the whole group before the first signal so backup quiescing
+        # cannot partly stop a service and then discover an unsafe second target.
+        for _, _, record in paths_and_records:
+            _matching_identity(record)
+        for _, _, record in paths_and_records:
+            os.kill(_matching_identity(record).pid, signal.SIGTERM)
+        for name, path, record in paths_and_records:
+            _wait_for_stop(path, record)
+            print(f"{name}: stopped")
+        return 0
 
 
 def record_existing(args: argparse.Namespace) -> int:
-    metadata_dir = _private_directory(args.metadata_dir)
-    path = _metadata_path(metadata_dir, args.name)
-    if path.exists():
-        raise RuntimeErrorSafe("a runtime metadata record already exists")
-    expected_cwd = str(Path(args.cwd).resolve())
-    identity = _identity(args.pid)
-    if identity.cwd != expected_cwd:
-        raise RuntimeErrorSafe("recorded process working directory does not match")
-    _write_record(
-        path,
-        name=args.name,
-        identity=identity,
-        command=[identity.process_command],
-        data_directory=args.data_directory,
-    )
-    print(f"{args.name}: recorded (pid {identity.pid})")
-    return 0
+    with _exclusive_private_directory_lock(
+        args.metadata_dir, label="runtime metadata directory"
+    ) as metadata_dir:
+        path = _metadata_path(metadata_dir, args.name)
+        if path.exists():
+            raise RuntimeErrorSafe("a runtime metadata record already exists")
+        expected_cwd = str(Path(args.cwd).resolve())
+        identity = _identity(args.pid)
+        if identity.cwd != expected_cwd:
+            raise RuntimeErrorSafe("recorded process working directory does not match")
+        _write_record(
+            path,
+            name=args.name,
+            identity=identity,
+            command=[identity.process_command],
+            data_directory=args.data_directory,
+        )
+        print(f"{args.name}: recorded (pid {identity.pid})")
+        return 0
 
 
 def assert_loopback_port(args: argparse.Namespace) -> int:
@@ -527,6 +619,110 @@ def assert_loopback_port(args: argparse.Namespace) -> int:
     except OSError as error:
         raise RuntimeErrorSafe("configured loopback port is unavailable") from error
     return 0
+
+
+def _terminate_locked_command(child: subprocess.Popen[object]) -> None:
+    """Stop and reap the operation command before an operation lock is released."""
+
+    if child.poll() is not None:
+        return
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        child.wait(timeout=_KILL_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        child.wait(timeout=_KILL_TIMEOUT_SECONDS)
+
+
+def _run_locked_operation_command(command: Sequence[str]) -> int:
+    """Run one native mutation while retaining the lock only in this wrapper.
+
+    The child gets a one-use pipe token so it can prove that it was launched by
+    this wrapper, then closes that descriptor before it can launch a long-lived
+    process. The directory-lock descriptor is never inherited by the child.
+    SIGINT and SIGTERM are deferred until the child has completed and been
+    reaped, which prevents an interruption from cutting service admission
+    between process launch and metadata publication.
+    """
+
+    reader, writer = os.pipe()
+    saved_descriptor: int | None = None
+    child: subprocess.Popen[object] | None = None
+    interrupted_signal: int | None = None
+    previous_handlers: dict[int, signal.Handlers] = {}
+
+    def forward_interruption(signum: int, _frame: object) -> None:
+        nonlocal interrupted_signal
+        interrupted_signal = signum
+
+    try:
+        if reader == _OPERATION_HANDSHAKE_FD:
+            os.set_inheritable(reader, True)
+        else:
+            try:
+                saved_descriptor = os.dup(_OPERATION_HANDSHAKE_FD)
+            except OSError:
+                saved_descriptor = None
+            os.dup2(reader, _OPERATION_HANDSHAKE_FD, inheritable=True)
+            os.close(reader)
+            reader = -1
+        token = secrets.token_urlsafe(32)
+        os.write(writer, f"{token}\n".encode("utf-8"))
+        os.close(writer)
+        writer = -1
+        environment = os.environ.copy()
+        environment["FIELDWORK_OPERATION_LOCK_TOKEN"] = token
+        for handled_signal in (signal.SIGINT, signal.SIGTERM):
+            previous_handlers[handled_signal] = signal.signal(
+                handled_signal, forward_interruption
+            )
+        child = subprocess.Popen(
+            command,
+            env=environment,
+            pass_fds=(_OPERATION_HANDSHAKE_FD,),
+            close_fds=True,
+            start_new_session=True,
+        )
+        return_code = child.wait()
+        if interrupted_signal is not None:
+            return 128 + interrupted_signal
+        return return_code
+    finally:
+        if child is not None:
+            _terminate_locked_command(child)
+        for handled_signal, previous_handler in previous_handlers.items():
+            signal.signal(handled_signal, previous_handler)
+        if reader >= 0:
+            os.close(reader)
+        if writer >= 0:
+            os.close(writer)
+        try:
+            os.close(_OPERATION_HANDSHAKE_FD)
+        except OSError:
+            pass
+        if saved_descriptor is not None:
+            os.dup2(saved_descriptor, _OPERATION_HANDSHAKE_FD, inheritable=False)
+            os.close(saved_descriptor)
+
+
+def with_operation_lock(args: argparse.Namespace) -> int:
+    """Serialize one native runtime mutation from preflight through completion."""
+
+    command = list(args.locked_command)
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command:
+        raise RuntimeErrorSafe("an operation command is required")
+    with _exclusive_private_directory_lock(
+        args.lock_dir, label="native operation directory"
+    ):
+        return _run_locked_operation_command(command)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -587,6 +783,13 @@ def _parser() -> argparse.ArgumentParser:
     port_parser.add_argument("--host", required=True)
     port_parser.add_argument("--port", type=int, required=True)
     port_parser.set_defaults(handler=assert_loopback_port)
+
+    operation_parser = commands.add_parser(
+        "with-operation-lock", help="run one native mutation under its runtime lock"
+    )
+    operation_parser.add_argument("--lock-dir", required=True)
+    operation_parser.add_argument("locked_command", nargs=argparse.REMAINDER)
+    operation_parser.set_defaults(handler=with_operation_lock)
     return parser
 
 
