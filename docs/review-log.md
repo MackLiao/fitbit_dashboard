@@ -151,3 +151,30 @@ optional access changes rejected by automatic approval review.
 
 Stage 5 operations/recovery and final-root runtime verification remain separate
 gates; Stage 4 approval alone is not a complete handoff or production-readiness claim.
+
+## Stage 5: native operations and recovery
+
+Both specification and independent quality reviews approve `f787575`.
+The native launcher manages only identified checkout-owned processes; readiness
+checks the database migration head. The lab package and secret/admin command
+surface have static validation, with container/HTTPS execution still unperformed.
+
+Reviews caught a PostgreSQL log-leaf symlink risk, concurrent duplicate process
+admission, backup/start overlap, and an inherited-descriptor collision in the
+operation handshake. Corrections reject unsafe log targets, serialize lifecycle
+and snapshot operations, prevent lock inheritance by services, and preserve an
+existing FD9 through all handshake outcomes. The final specification reviewer
+independently passed24 runtime/native tests,15 descriptor layouts andsix restoration
+cases. The independent quality reviewer passed24 tests,seven token-reading layouts,
+six restoration cases, lock noninheritance/reacquisition and both original races.
+
+The full native gate at `6ce2da4` passed164 backend and57 frontend tests, lint,
+formatting, typecheck and production build. Two real PostgreSQL14 backup/restores
+are recorded in Validation. The second, also at `6ce2da4`, verified95 private-file
+hashes,91 references in each database, schema revision, authorized query, complete
+export manifest and the1990-byte ZIP digest. The final `f787575` change is confined
+to pre-spawn descriptor preparation; its focused tests do not imply another full
+application gate or recovery run. All original snapshots/private data are preserved.
+
+The user-requested Stage6 frontend refinement, fresh integrated review and final
+main-checkout runtime remain separate gates before delivery.

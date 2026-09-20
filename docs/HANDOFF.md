@@ -5,10 +5,11 @@ PostgreSQL database, private data storage, and a separate durable worker. No
 legacy application code or database was migrated. The local build uses synthetic
 data, as agreed when Google integration credentials were unavailable.
 
-**Delivery checkpoint:** frontend and backend stages have passed their independent
-reviews. Operations implementation, recovery verification, final integrated review,
-and the final main-checkout runtime are still being completed. This checkpoint
-must be replaced with executed results before final handoff.
+**Delivery checkpoint:** backend, initial frontend, and operations stages have
+passed specification and independent quality reviews. Two native backup/restore
+rehearsals are verified. The user-requested Carbon frontend refinement is now in
+progress, followed by final integrated review and fresh main-checkout acceptance.
+This checkpoint is not a completed final handoff.
 
 ## Open the local demonstration
 
@@ -16,9 +17,13 @@ The native launcher defaults to [http://127.0.0.1:5180](http://127.0.0.1:5180),
 with its API at `127.0.0.1:8010` and a dedicated PostgreSQL cluster on port `56441`.
 These are loopback addresses on the machine running the application.
 
-From the repository root, the intended command surface is:
+For this host, the final root handoff will include a private, non-secret
+`.local/host-environment.sh` selecting the verified Node24, pnpm11, Python3.11,
+uv and PostgreSQL14 binaries. Its creation and root startup remain pending.
+The intended command surface after final integration is:
 
 ```sh
+source .local/host-environment.sh
 ./scripts/fieldwork dev
 ./scripts/fieldwork status
 ./scripts/fieldwork stop

@@ -76,7 +76,15 @@
 2. Container lab package: web/reverse proxy, API, worker, PostgreSQL, private volumes, migrations/bootstrap, health checks, no public DB, non-root application containers, configurable public origin/TLS. Live launch disabled until required configuration; no demo production seed. No actual remote deployment.
 3. Document backup + restore of DB and private files together, test a local snapshot restore into separate database/storage, operational user creation/invitations, key rotation/config, resource sizing uncertainty, Google setup and consent/retention gates. Avoid medical or compliance certification claims.
 4. Integration tests exercise patient sample upload → worker → researcher query → CSV manifest download, disconnect/withdrawal access denial, admin invitation → account accept. Use the available in-app browser for real chart/workflow QA at desktop and phone width, keyboard/error states; document this as a browser walkthrough rather than claiming an unrun standalone browser test suite. Capture screenshots for handoff. Run backend tests, frontend build/tests and acceptance against actual services.
-5. Final Astra integrated review, fix material findings, rerun affected checks. Record measured results and all unverified items. Leave runnable application and concise README with demo credentials and commands. Make a local final commit, integrate finished branch into project root safely, preserve worktree unless cleanup is safe. No push or publication.
+5. Operations spec and independent quality gates close before the additional Stage6 below. Final integration and handoff follow Stage6.
+
+## Stage 6 — requested frontend design refinement
+
+Apply the user-invoked design skill contextually using official Carbon React, local Plex fonts, semantic light/dark themes, consistent type/forms/statuses, responsive navigation and keyboard access across all roles and auth. Preserve identity, routes, fields, consent and all data/session behavior. Follow [the detailed plan](2026-09-20-design-system-refinement.md) with a fresh Terra max implementer, Astra xhigh specification review, then independent Astra xhigh quality review.
+
+## Final integration and handoff
+
+After Stage5 and Stage6 gates, conduct a fresh Astra integrated review, fix material findings, and rerun affected checks. Record measured results and all unverified items. Leave runnable application and concise README with demo credentials and commands. Make a local final commit, integrate finished branch into project root safely, preserve worktree unless cleanup is safe. No push or publication.
 
 ## Progress
 
@@ -85,7 +93,8 @@
 - [x] Stage 2 implementation / spec / quality (a852ba0; 97 PostgreSQL tests; independent specification and quality approvals)
 - [x] Stage 3 implementation / spec / quality (cb9061b; 130 backend tests; independent specification and quality approvals)
 - [x] Stage 4 implementation / spec / quality (8e1ff9d; 56 frontend tests and 20 independent reviewer probes; both Astra approvals, typecheck/build/frozen lock pass; backend 132 tests plus fresh-seed UTC duration check)
-- [ ] Stage 5 implementation / spec / quality
+- [x] Stage 5 implementation / spec / quality (f787575; both independent approvals, focused descriptor/locking regressions; full native gate and second recovery at6ce2da4)
+- [ ] Stage 6 frontend design refinement / spec / quality
 - [ ] Final integrated review and verified handoff
 
 ## Evidence policy
