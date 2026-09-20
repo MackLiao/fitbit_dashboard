@@ -11,6 +11,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from textwrap import dedent
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_HELPER = REPOSITORY_ROOT / "scripts" / "runtime.py"
@@ -386,6 +387,141 @@ def test_runtime_manager_rejects_a_symlinked_operation_lock_without_touching_tar
     assert log_refused.returncode != 0
     assert external.stat().st_mode & 0o777 == 0o755
     assert not list(external.iterdir())
+
+
+def _write_handshake_reader(tmp_path: Path) -> Path:
+    reader = tmp_path / "read-operation-handshake.py"
+    reader.write_text(
+        "import os\n"
+        "token = os.read(9, 4096).decode('utf-8').strip()\n"
+        "assert token == os.environ['FIELDWORK_OPERATION_LOCK_TOKEN']\n"
+        "os.close(9)\n",
+        encoding="utf-8",
+    )
+    return reader
+
+
+def _run_handshake_with_descriptor_setup(
+    *, setup: str, lock_dir: Path, reader: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run the helper from a fresh shell with a deliberate inherited-FD layout."""
+
+    return subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            setup + 'exec "$@"',
+            "runtime-handshake-layout",
+            sys.executable,
+            str(RUNTIME_HELPER),
+            "with-operation-lock",
+            "--lock-dir",
+            str(lock_dir),
+            "--",
+            sys.executable,
+            str(reader),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+def test_runtime_operation_handshake_tolerates_inherited_descriptor_layouts(
+    tmp_path,
+) -> None:
+    """A valid caller FD layout must not replace the pipe writer with its reader."""
+
+    reader = _write_handshake_reader(tmp_path)
+    layouts = {
+        "usual": "",
+        "inherited-3-through-6": "exec 3</dev/null 4</dev/null 5</dev/null 6</dev/null; ",
+        "preoccupied-9": "exec 9</dev/null; ",
+    }
+    for label, setup in layouts.items():
+        result = _run_handshake_with_descriptor_setup(
+            setup=setup, lock_dir=tmp_path / label, reader=reader
+        )
+        assert result.returncode == 0, result.stderr
+        assert "Bad file descriptor" not in result.stderr
+
+
+def test_runtime_operation_handshake_restores_a_preexisting_descriptor(tmp_path) -> None:
+    """The wrapper must leave an inherited descriptor 9 usable after the child exits."""
+
+    probe = tmp_path / "handshake-restoration-probe.py"
+    result_path = tmp_path / "handshake-restoration.json"
+    sentinel_path = tmp_path / "preexisting-fd9-sentinel"
+    sentinel_path.write_text("prior descriptor contents\n", encoding="utf-8")
+    probe.write_text(
+        dedent(
+            """\
+            import importlib.util
+            import json
+            import os
+            from pathlib import Path
+            import sys
+
+            runtime_path = Path(sys.argv[1])
+            output = Path(sys.argv[2])
+            sentinel_path = Path(sys.argv[3])
+            spec = importlib.util.spec_from_file_location(
+                'handshake_restoration_runtime', runtime_path
+            )
+            runtime = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = runtime
+            spec.loader.exec_module(runtime)
+            sentinel = os.open(sentinel_path, os.O_RDONLY)
+            os.dup2(sentinel, 9, inheritable=True)
+            if sentinel != 9:
+                os.close(sentinel)
+            before = os.fstat(9)
+            before_inheritable = os.get_inheritable(9)
+            code = runtime._run_locked_operation_command([
+                sys.executable, '-c',
+                "import os; token = os.read(9, 4096).decode().strip(); "
+                "assert token == os.environ['FIELDWORK_OPERATION_LOCK_TOKEN']; "
+                "os.close(9)",
+            ])
+            after = os.fstat(9)
+            after_inheritable = os.get_inheritable(9)
+            output.write_text(json.dumps({
+                'returncode': code,
+                'same_descriptor_identity': (
+                    before.st_dev, before.st_ino
+                ) == (after.st_dev, after.st_ino),
+                'same_inheritable_state': before_inheritable == after_inheritable,
+                'restored_contents': os.read(9, 4096).decode('utf-8'),
+            }) + '\\n')
+            os.close(9)
+            raise SystemExit(code)
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(probe),
+            str(RUNTIME_HELPER),
+            str(result_path),
+            str(sentinel_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result_path.read_text()) == {
+        "returncode": 0,
+        "restored_contents": "prior descriptor contents\n",
+        "same_descriptor_identity": True,
+        "same_inheritable_state": True,
+    }
 
 
 def test_runtime_manager_refuses_an_occupied_loopback_port() -> None:

@@ -104,6 +104,28 @@ with 57 tests, TypeScript typecheck, and a Vite production build. The command
 uses locked dependencies and private uv/pnpm caches; its current private log is
 `.local/stage5-quality-fix-evidence/full-native-gate-current.log`.
 
+### Post-gate descriptor-handshake correction
+
+Quality re-review found one pre-spawn handshake failure after the lifecycle
+correction: with inherited descriptors 3 through 6, a newly allocated pipe
+could use descriptor 9 for its writer while the wrapper moved its reader onto
+that same descriptor. The correction saves any pre-existing descriptor 9 before
+pipe allocation and moves a colliding writer before installing the reader.
+
+The focused regression exercised the usual descriptor layout, inherited 3
+through 6, and an already-open descriptor 9; each child read and closed its
+one-use token successfully. A separate isolated probe confirmed that a
+pre-existing descriptor 9 was restored after the child exited. Fresh copies of
+the descriptor, concurrent-admission, and backup/start race probes passed under
+`.local/stage5-quality-fd-fix-green3/`; the lifecycle/native-command suite passed
+24 tests in 10.71 seconds. The preserved red reproduction is under
+`.local/stage5-quality-fd-fix-red/`.
+
+This correction occurs before a protected native command is spawned. It did not
+change the snapshot, restore, or application-data algorithms, so it did not
+repeat the already-recorded full gate or real recovery rehearsal. Those results
+remain the evidence for candidate `6ce2da4b793bf8bb48544e152996efcf74e0d58e`.
+
 ## Committed-candidate integration and recovery
 
 At 00:21:12 UTC, the committed Stage 5 source completed a real HTTP integration

@@ -11,6 +11,7 @@ never become a stop target.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import ipaddress
 import json
@@ -651,8 +652,11 @@ def _run_locked_operation_command(command: Sequence[str]) -> int:
     between process launch and metadata publication.
     """
 
-    reader, writer = os.pipe()
+    reader = -1
+    writer = -1
     saved_descriptor: int | None = None
+    saved_descriptor_inheritable: bool | None = None
+    handshake_descriptor_installed = False
     child: subprocess.Popen[object] | None = None
     interrupted_signal: int | None = None
     previous_handlers: dict[int, signal.Handlers] = {}
@@ -662,14 +666,39 @@ def _run_locked_operation_command(command: Sequence[str]) -> int:
         interrupted_signal = signum
 
     try:
-        if reader == _OPERATION_HANDSHAKE_FD:
-            os.set_inheritable(reader, True)
+        # Save an inherited descriptor before creating the pipe. Otherwise a
+        # pipe allocated as (reader=8, writer=9) makes the writer look like a
+        # pre-existing handshake descriptor, and moving the reader onto 9
+        # closes that writer before the token is sent.
+        try:
+            saved_descriptor = os.dup(_OPERATION_HANDSHAKE_FD)
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise RuntimeErrorSafe(
+                    "cannot prepare native operation handshake"
+                ) from error
         else:
             try:
-                saved_descriptor = os.dup(_OPERATION_HANDSHAKE_FD)
-            except OSError:
+                saved_descriptor_inheritable = os.get_inheritable(
+                    _OPERATION_HANDSHAKE_FD
+                )
+            except OSError as error:
+                os.close(saved_descriptor)
                 saved_descriptor = None
+                raise RuntimeErrorSafe(
+                    "cannot prepare native operation handshake"
+                ) from error
+        reader, writer = os.pipe()
+        if reader == _OPERATION_HANDSHAKE_FD:
+            os.set_inheritable(reader, True)
+            handshake_descriptor_installed = True
+        else:
+            if writer == _OPERATION_HANDSHAKE_FD:
+                replacement_writer = os.dup(writer)
+                os.close(writer)
+                writer = replacement_writer
             os.dup2(reader, _OPERATION_HANDSHAKE_FD, inheritable=True)
+            handshake_descriptor_installed = True
             os.close(reader)
             reader = -1
         token = secrets.token_urlsafe(32)
@@ -702,13 +731,21 @@ def _run_locked_operation_command(command: Sequence[str]) -> int:
             os.close(reader)
         if writer >= 0:
             os.close(writer)
-        try:
-            os.close(_OPERATION_HANDSHAKE_FD)
-        except OSError:
-            pass
+        if handshake_descriptor_installed:
+            try:
+                os.close(_OPERATION_HANDSHAKE_FD)
+            except OSError:
+                pass
         if saved_descriptor is not None:
-            os.dup2(saved_descriptor, _OPERATION_HANDSHAKE_FD, inheritable=False)
-            os.close(saved_descriptor)
+            try:
+                if handshake_descriptor_installed:
+                    os.dup2(
+                        saved_descriptor,
+                        _OPERATION_HANDSHAKE_FD,
+                        inheritable=bool(saved_descriptor_inheritable),
+                    )
+            finally:
+                os.close(saved_descriptor)
 
 
 def with_operation_lock(args: argparse.Namespace) -> int:
