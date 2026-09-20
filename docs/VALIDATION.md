@@ -421,6 +421,35 @@ discovery, the shipping frontend gate passed: `pnpm test` **22 files, 81 tests**
 in `frontend/.local/stage6-probe-adapters` passed **20/20**. Carbon emitted its
 existing feature-flag notice during frontend tests; it was not a test failure.
 
+### Shutdown identity disappearance race
+
+A coordinator-owned root switchover at `221196c` exposed a narrow macOS race:
+an owned API completed its normal shutdown after SIGTERM, then exited between
+the runtime helper's `ps` identity reads and its `lsof` cwd lookup. The initial
+stop therefore returned the safe inspection error instead of recognizing the
+already-dead process. The source record is main's root-local
+`.local/final-switchover-initial.json`; this correction did not operate those
+services.
+
+`scripts/runtime.py` now performs one new liveness check only after a failed or
+empty cwd lookup. A confirmed `ProcessLookupError` becomes `MissingProcess`, so
+the existing stop wait removes the stale metadata. A PID that remains present,
+including a potentially reused PID, still raises the same safe inspection error
+and receives no signal. This does not change the existing pre-signal identity
+checks or allow stop-by-PID behavior.
+
+Two mocked OS-boundary tests in `backend/tests/test_runtime_manager.py` first
+reproduced the failure: successful liveness and `ps` reads, failed `lsof`, then
+process disappearance caused the old code to raise `RuntimeErrorSafe`. The
+corrected test confirms metadata removal after that specific exit. Its companion
+confirms a still-present/uninspectable PID remains fail-closed and observes only
+the two liveness probes, never SIGTERM. The focused isolated command
+`PYTHONDONTWRITEBYTECODE=1 backend/.venv/bin/python -m pytest
+backend/tests/test_runtime_manager.py backend/tests/test_native_command_surface.py
+backend/tests/test_native_environment.py -q` passed **27/27** in 12.37 seconds
+under the required process-inspection sandbox exception. It used disposable
+sleep children, capture stubs, and a loopback test socket only.
+
 No application service, database, seed, private data, browser, invitation, or
 access mutation ran for this correction. No dependency installation ran. A fresh
 root integration, native launcher acceptance, full backend/application gate, and

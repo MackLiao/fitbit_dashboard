@@ -234,6 +234,20 @@ def _read_ps_value(pid: int, field: str) -> str:
     return value
 
 
+def _raise_cwd_lookup_failure(pid: int, cause: OSError | None = None) -> None:
+    """Treat only a confirmed post-inspection exit as a missing recorded process."""
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError as error:
+        raise MissingProcess("recorded process no longer exists") from error
+    except OSError as error:
+        raise RuntimeErrorSafe("cannot inspect the recorded process working directory") from error
+    if cause is not None:
+        raise RuntimeErrorSafe("cannot inspect the recorded process working directory") from cause
+    raise RuntimeErrorSafe("cannot inspect the recorded process working directory")
+
+
 def _process_cwd(pid: int) -> str:
     proc_cwd = Path(f"/proc/{pid}/cwd")
     if proc_cwd.exists():
@@ -250,15 +264,13 @@ def _process_cwd(pid: int) -> str:
             text=True,
         )
     except OSError as error:
-        raise RuntimeErrorSafe(
-            "cannot inspect the recorded process working directory"
-        ) from error
+        _raise_cwd_lookup_failure(pid, error)
     if result.returncode != 0:
-        raise RuntimeErrorSafe("cannot inspect the recorded process working directory")
+        _raise_cwd_lookup_failure(pid)
     for line in result.stdout.splitlines():
         if line.startswith("n") and len(line) > 1:
             return str(Path(line[1:]).resolve())
-    raise RuntimeErrorSafe("cannot inspect the recorded process working directory")
+    _raise_cwd_lookup_failure(pid)
 
 
 def _identity(pid: int) -> ProcessIdentity:

@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from textwrap import dedent
 
+import pytest
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_HELPER = REPOSITORY_ROOT / "scripts" / "runtime.py"
 
@@ -319,6 +321,98 @@ def test_runtime_manager_validates_every_quiesce_target_before_any_signal(tmp_pa
             os.kill(pid, signal.SIGKILL)
         api_path.unlink(missing_ok=True)
         worker_path.unlink(missing_ok=True)
+
+
+def test_runtime_manager_forgets_a_process_that_exits_during_cwd_lookup(
+    tmp_path, monkeypatch
+) -> None:
+    """A process can exit after ps succeeds but before macOS lsof inspects cwd."""
+
+    runtime = _runtime_module()
+    pid = 71357
+    record = {
+        "version": 1,
+        "pid": pid,
+        "started_at": "Fri Sep 19 21:54:00 2026",
+        "process_command": "fixture process",
+        "cwd": str(tmp_path.resolve()),
+    }
+    record_path = tmp_path / "api.json"
+    record_path.write_text("stale metadata\n", encoding="utf-8")
+    checks = 0
+    proc_cwd = runtime.Path(f"/proc/{pid}/cwd")
+    original_exists = runtime.Path.exists
+
+    def fake_kill(received_pid: int, received_signal: int) -> None:
+        nonlocal checks
+        assert received_pid == pid
+        assert received_signal == 0
+        checks += 1
+        if checks == 2:
+            raise ProcessLookupError
+
+    def fake_run(command, **_kwargs):
+        if command[0] == "/bin/ps":
+            value = record["started_at"] if command[-1] == "lstart=" else record["process_command"]
+            return subprocess.CompletedProcess(command, 0, f"{value}\n", "")
+        assert command[0] == "/usr/sbin/lsof"
+        return subprocess.CompletedProcess(command, 1, "", "")
+
+    def fake_exists(path: Path) -> bool:
+        return False if path == proc_cwd else original_exists(path)
+
+    monkeypatch.setattr(runtime.os, "kill", fake_kill)
+    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+    monkeypatch.setattr(runtime.Path, "exists", fake_exists)
+
+    runtime._wait_for_stop(record_path, record)
+
+    assert checks == 2
+    assert not record_path.exists()
+
+
+def test_runtime_manager_refuses_to_signal_when_cwd_lookup_cannot_verify_a_live_pid(
+    tmp_path, monkeypatch
+) -> None:
+    """A still-present PID may have been reused, so a failed cwd lookup stays fail-closed."""
+
+    runtime = _runtime_module()
+    pid = 71358
+    record = {
+        "version": 1,
+        "pid": pid,
+        "started_at": "Fri Sep 19 21:54:00 2026",
+        "process_command": "fixture process",
+        "cwd": str(tmp_path.resolve()),
+    }
+    signals: list[int] = []
+    proc_cwd = runtime.Path(f"/proc/{pid}/cwd")
+    original_exists = runtime.Path.exists
+
+    def fake_kill(received_pid: int, received_signal: int) -> None:
+        assert received_pid == pid
+        signals.append(received_signal)
+        if received_signal != 0:
+            raise AssertionError("the runtime manager must not signal an unverified PID")
+
+    def fake_run(command, **_kwargs):
+        if command[0] == "/bin/ps":
+            value = record["started_at"] if command[-1] == "lstart=" else record["process_command"]
+            return subprocess.CompletedProcess(command, 0, f"{value}\n", "")
+        assert command[0] == "/usr/sbin/lsof"
+        return subprocess.CompletedProcess(command, 1, "", "")
+
+    def fake_exists(path: Path) -> bool:
+        return False if path == proc_cwd else original_exists(path)
+
+    monkeypatch.setattr(runtime.os, "kill", fake_kill)
+    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+    monkeypatch.setattr(runtime.Path, "exists", fake_exists)
+
+    with pytest.raises(runtime.RuntimeErrorSafe, match="working directory"):
+        runtime._stop_identity(tmp_path / "api.json", record)
+
+    assert signals == [0, 0]
 
 
 def test_runtime_manager_rejects_symlinked_metadata_or_log_roots_without_touching_target(
