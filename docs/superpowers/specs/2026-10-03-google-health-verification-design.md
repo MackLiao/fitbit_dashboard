@@ -3,11 +3,16 @@
 Requested October 3, 2026: securely load Google Cloud credentials, verify the current
 Fitbit/Google Health schema, adapt Fieldwork to real data, and evaluate participant
 account onboarding. The operator reports Google Health API is already enabled.
-No OAuth client JSON or authorized user token has yet been supplied.
+At the start of planning, no OAuth client JSON or authorized user token had been
+supplied. The operator subsequently provided the client values and explicitly
+requested local JSON creation because the embedded browser could not download
+the file. The private credential file and environment exports are installed;
+their permissions, Git exclusion, and registered loopback callback were checked.
+Account authorization and real API verification remain pending.
 
 ## Integration sequence
 
-1. Install a downloaded **web OAuth client** into a private, ignored environment
+1. Install a **web OAuth client** JSON into a private, ignored environment
    script. Validate its shape and registered redirect without claiming Google has
    accepted it. Never accept a Gmail password, API key, or service-account key as
    delegated patient authorization.
@@ -20,7 +25,7 @@ No OAuth client JSON or authorized user token has yet been supplied.
    counts and controlled errors, never token values, health values, or account
    identifiers. Do not write observations into Fieldwork's demo database.
 4. Use the authorized response to verify schema assumptions before wiring durable
-   application sync. This step is pending the downloaded client and account-holder
+   application sync. The client is installed; this step is pending account-holder
    authorization. Production publication also needs a reviewed real consent path:
    current accounts, seeded studies, and consent text are explicitly synthetic.
    Participant research under either account model also needs the applicable

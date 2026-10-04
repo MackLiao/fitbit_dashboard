@@ -49,28 +49,82 @@ backend lint passes from both repository and backend working directories.
 
 ## Task 3: One-day OAuth verification
 
-- [ ] Add `app/google_probe.py` and a small `scripts/google-health-probe.py` entry
+- [x] Add `app/google_probe.py` and a small `scripts/google-health-probe.py` entry
   point. Add and lock `google-auth-oauthlib` / `google-auth`; read credentials only
   from the environment. Use the official client library for OAuth operations.
-- [ ] Test state binding, expiry, cancellation, bad callback, PKCE, fixed trusted
+- [x] Test state binding, expiry, cancellation, bad callback, PKCE, fixed trusted
   endpoints, controlled OAuth/API errors, partial scopes, unlinked identity,
   empty day versus observed schema, and token-free results.
-- [ ] Implement a bounded loopback callback server and Google token exchange;
+- [x] Implement a bounded loopback callback server and Google token exchange;
   keep tokens only in memory, stop the server deterministically, print no codes.
-- [ ] Request health identity then the three permitted reconciled streams for a
+- [x] Request health identity then the three permitted reconciled streams for a
   selected UTC day. Reuse normalized objects; report only access/schema status
   and counts. No app database or raw-response artifact writes.
-- [ ] Document the exact run command and external authorization boundary. Review
+- [x] Document the exact run command and external authorization boundary. Review
   with controlled HTTP fixtures before any real test.
+
+Task 3 verified: all 124 affected tests pass (28 credential, 51 provider, and 45
+diagnostic tests), independently confirmed by the parent and specification reviewer.
+Backend and targeted script lint, touched-file formatting, dependency lock check,
+and diff check pass. Independent specification and quality reviews approved. These
+are fixture-based checks; they do not establish live Google authorization or data
+access. The broad database suite was not run because no isolated test database was
+configured for this stage.
 
 ## Task 4: Integration, real verification, and account guidance
 
-- [ ] Run the existing backend/provider tests and project formatting checks against
+- [x] Run the existing backend/provider tests and project formatting checks against
   the final patch; run broader regression only as warranted by touched behavior.
-- [ ] Provide a source-linked comparison and assisted enrollment recommendation.
+- [x] Provide a source-linked comparison and assisted enrollment recommendation.
 - [ ] Integrate verified preparation into the main checkout without restarting or
   reseeding the demo. Deliver working installer commands.
-- [ ] After the operator supplies the downloaded JSON, validate it without printing
-  its contents. Run live verification only after the account holder authorizes it.
+- [x] Validate the operator's client JSON without printing its contents and install
+  private environment exports. At the operator's explicit request, the JSON was
+  assembled locally from supplied client details and the verified callback.
+- [ ] Run live verification after the account holder completes Google authorization,
+  using October 2, 2026 (the requested yesterday) as the UTC query date.
 - [ ] Record any still-missing client/account authorization as pending, never as
   successful validation or completed application sync.
+
+## Application integration follow-through (reviewed, not implemented)
+
+The standalone diagnostic does not activate application sync. A source audit
+identified the following next patches; a successful diagnostic should inform
+their fixtures before activation:
+
+1. Add encrypted OAuth grants and expiring, single-use authorization state bound
+   to the current session and participant. Store actual granted scopes, credential
+   generation, client reference, and a unique private health-identity fingerprint.
+   `SourceConnection.private_config` is plain JSON, and `SecretStr` does not
+   encrypt database values. Keep encryption keys separate from database backups.
+2. Extend publication with complete-window replacement, including successful empty
+   results. Current metric and sleep publication replace incoming keys only and
+   return immediately for empty input; this would retain deleted provider data.
+   Fence snapshots by connection, generation, metric, query window, and fetch order.
+   Failed or ungranted streams must preserve prior data. Rebuild affected dates
+   atomically while retaining immutable historical revisions and export lineage.
+3. Add a typed Google worker result alongside synthetic ZIP ingestion. Version
+   private provider payloads and scope raw deduplication by connection/generation/
+   window. Preserve authorization checks, leases, retry handling, and publication
+   fencing. Add bounded backfill, lease heartbeats during paging, refresh
+   coordination, and a durable cursor advanced after successful publication.
+4. Add versioned real study consent and an explicit real-collection predicate.
+   Existing enrollment/withdrawal/sharing checks are reusable, but they currently
+   accept demonstration consent. Preserve the documented any-active-study
+   collection behavior for personal accounts; provisioned study accounts need
+   separately scoped client/grant selection.
+5. Extend disconnect/reconnect with credential invalidation, safe revocation, and
+   generation fencing. Update provider capability endpoints and the existing
+   Contribute page, which currently filters for mock connections. Existing charts
+   and research queries can consume correctly published normalized observations.
+   Available raw-step sums remain distinct from authoritative Fitbit daily totals.
+6. Add migrations and integration tests for token/state/identity, consent,
+   snapshots/cursors, concurrent linking and refresh, disconnect during fetch,
+   empty-window deletion, changed timestamps, scope loss, and partial-fetch rollback.
+   Update the schema expectations in `app/api/health.py` and `scripts/backup.py`.
+
+Launch still requires the lab's approved consent/version and collection/retention
+policy, deployment callback and key custody, and final backfill dates. Those inputs
+do not prevent code preparation. The operator-supplied client was reconstructed
+locally at their explicit request, validated, and installed privately; no account
+authorization or real API response has yet been verified.

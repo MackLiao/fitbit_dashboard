@@ -1,8 +1,8 @@
 """Synthetic provider and explicitly bounded Google Health v4 adapter boundary.
 
-No OAuth token storage or interactive authorization flow exists in this stage.
-The live adapter maps controlled responses and fails explicitly until an operator
-provides the missing OAuth integration/configuration.
+The application has no OAuth token storage or interactive authorization flow.
+The separate ``app.google_probe`` operator diagnostic supplies an in-memory,
+one-day read-only transport while the application integration remains disabled.
 """
 
 from __future__ import annotations

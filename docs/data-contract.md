@@ -263,11 +263,16 @@ they become an internal source key. Sleep revision times are read from
 `sleep.updateTime` / `sleep.createTime`; unknown sleep types remain unsupported.
 Google's `stagesStatus` is a STAGES-algorithm outcome: a processed CLASSIC
 session with actual ASLEEP/RESTLESS segments remains available even when that
-outcome is `REJECTED_*`; unprocessed sessions remain pending. No OAuth flow,
-token storage, credential transport, account linking, or live worker wiring
-exists. Runtime capability metadata therefore reports live Google collection
-unavailable, and production refuses `GOOGLE_HEALTH_ENABLED=true` instead of
-pretending a mock source is live.
+outcome is `REJECTED_*`; unprocessed sessions remain pending. The application
+has no OAuth token storage, credential transport, account linking, or live
+worker wiring. `scripts/google-health-probe.py` is a separate operator-only,
+memory-only diagnostic: it validates a linked account and reads one UTC day
+through the adapter without opening Fieldwork Settings, the database, demo
+consent, publication, or a worker. It reports only safe statuses and counts;
+an accessible empty endpoint does not establish schema compatibility. Runtime
+capability metadata therefore reports live Google collection unavailable, and
+production refuses `GOOGLE_HEALTH_ENABLED=true` instead of pretending a mock
+source is live.
 
 The sleep fallback follows the [Google Health v4 sleep summary
 reference](https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#Sleep.SleepSummary): classic summaries count ASLEEP time, and staged
