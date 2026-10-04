@@ -76,15 +76,23 @@ configured for this stage.
 - [x] Run the existing backend/provider tests and project formatting checks against
   the final patch; run broader regression only as warranted by touched behavior.
 - [x] Provide a source-linked comparison and assisted enrollment recommendation.
-- [ ] Integrate verified preparation into the main checkout without restarting or
+- [x] Integrate verified preparation into the main checkout without restarting or
   reseeding the demo. Deliver working installer commands.
 - [x] Validate the operator's client JSON without printing its contents and install
   private environment exports. At the operator's explicit request, the JSON was
   assembled locally from supplied client details and the verified callback.
 - [ ] Run live verification after the account holder completes Google authorization,
   using October 2, 2026 (the requested yesterday) as the UTC query date.
-- [ ] Record any still-missing client/account authorization as pending, never as
+- [x] Record any still-missing client/account authorization as pending, never as
   successful validation or completed application sync.
+
+The reviewed diagnostic is integrated into the main checkout at `33280f7`, with
+locked dependencies installed in its separate backend virtual environment. The
+operator's private environment was loaded and a system-browser authorization was
+launched for `2026-10-02`. That attempt ended with `callback_invalid` without an
+accepted authorization callback. No Google Health data was read; live credential,
+identity, API access, and observed-schema verification remain pending a new
+account-holder authorization attempt. The application's live sync remains disabled.
 
 ## Application integration follow-through (reviewed, not implemented)
 
