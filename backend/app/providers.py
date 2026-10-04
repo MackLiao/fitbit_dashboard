@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import quote
 
@@ -40,16 +42,42 @@ class ProviderTransientError(RuntimeError):
     """A provider request may be retried by the durable worker."""
 
 
-_DURATION_SECONDS = re.compile(r"^(-?\d+)s$")
-_INT64 = re.compile(r"^\d+$")
+_DURATION_SECONDS = re.compile(r"^(-?\d+)(?:\.(\d{1,9}))?s$")
+_INT64 = re.compile(r"^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+_INT64_MIN = -(1 << 63)
 _INT64_MAX = (1 << 63) - 1
+_MAX_LOSSLESS_FLOAT_INTEGER = 1 << 53
 _PAGE_SIZE_BY_TYPE = {"steps": 10_000, "heart-rate": 10_000, "sleep": 25}
+_MAX_PAGE_RESPONSE_BYTES = 8 * 1024 * 1024
+_MAX_TOTAL_POINTS = 100_000
+_RESPONSE_READ_CHUNK_BYTES = 64 * 1024
+_GOOGLE_WEARABLES_SOURCE_FAMILY = "users/me/dataSourceFamilies/google-wearables"
+_PHYSICAL_TIME_FILTER_FIELD_BY_TYPE = {
+    "steps": "steps.interval.start_time",
+    "heart-rate": "heart_rate.sample_time.physical_time",
+    "sleep": "sleep.interval.end_time",
+}
 
 
 def build_mock_archive(connection_id: uuid.UUID) -> bytes:
     """Return a deterministic synthetic archive consumed by the normal archive parser."""
 
     return build_sample_archive(source="fieldwork-mock", seed=str(connection_id))
+
+
+def build_google_health_filter(data_type: str, start: datetime, end: datetime) -> str:
+    """Build the documented physical-time half-open filter for a supported stream."""
+
+    field = _PHYSICAL_TIME_FILTER_FIELD_BY_TYPE.get(data_type)
+    if field is None:
+        raise ProviderProtocolError("unsupported Google Health data type")
+    start_utc = _filter_time(start, "filter start")
+    end_utc = _filter_time(end, "filter end")
+    if end_utc <= start_utc:
+        raise ProviderProtocolError("Google Health filter range must be positive")
+    start_literal = _format_filter_time(start_utc)
+    end_literal = _format_filter_time(end_utc)
+    return f'{field} >= "{start_literal}" AND {field} < "{end_literal}"'
 
 
 @dataclass(frozen=True)
@@ -59,6 +87,8 @@ class GoogleHealthV4Adapter:
     enabled: bool = False
     base_url: str = "https://health.googleapis.com/v4"
     max_pages: int = 100
+    max_page_response_bytes: int = _MAX_PAGE_RESPONSE_BYTES
+    max_total_points: int = _MAX_TOTAL_POINTS
 
     def require_available(self) -> None:
         if not self.enabled:
@@ -75,12 +105,47 @@ class GoogleHealthV4Adapter:
     ) -> list[dict[str, Any]]:
         """Fetch bounded pages without a mock fallback or unbounded continuation loop."""
 
+        return self._fetch_data_points(
+            client,
+            data_type,
+            filter_expression=filter_expression,
+            reconciled=False,
+        )
+
+    def reconcile_data_points(
+        self,
+        client: httpx.Client,
+        data_type: str,
+        *,
+        filter_expression: str,
+    ) -> list[dict[str, Any]]:
+        """Fetch Google/ Fitbit wearable data through the reconciled endpoint."""
+
+        return self._fetch_data_points(
+            client,
+            data_type,
+            filter_expression=filter_expression,
+            reconciled=True,
+        )
+
+    def _fetch_data_points(
+        self,
+        client: httpx.Client,
+        data_type: str,
+        *,
+        filter_expression: str,
+        reconciled: bool,
+    ) -> list[dict[str, Any]]:
+        """Fetch a bounded page sequence from one reviewed collection endpoint."""
+
         self.require_available()
         if data_type not in _PAGE_SIZE_BY_TYPE:
             raise ProviderProtocolError("unsupported Google Health data type")
-        if self.max_pages < 1:
-            raise ProviderProtocolError("Google Health page limit must be positive")
+        self._validate_page_limits()
+        endpoint = "dataPoints:reconcile" if reconciled else "dataPoints"
+        url = f"{self.base_url.rstrip('/')}/users/me/dataTypes/{quote(data_type)}/{endpoint}"
         page_token: str | None = None
+        seen_page_tokens: set[str] = set()
         points: list[dict[str, Any]] = []
         for page_number in range(self.max_pages):
             params: dict[str, str | int] = {
@@ -89,35 +154,67 @@ class GoogleHealthV4Adapter:
             }
             if page_token is not None:
                 params["pageToken"] = page_token
-            url = f"{self.base_url.rstrip('/')}/users/me/dataTypes/{quote(data_type)}/dataPoints"
+            if reconciled:
+                params["dataSourceFamily"] = _GOOGLE_WEARABLES_SOURCE_FAMILY
             try:
-                response = client.get(url, params=params)
-            except httpx.RequestError as error:
+                with client.stream("GET", url, params=params, follow_redirects=False) as response:
+                    self._raise_for_response_status(response)
+                    body = self._read_bounded_response(response)
+            except httpx.HTTPError:
                 raise ProviderTransientError(
                     "Google Health request could not be completed"
-                ) from error
-            if response.status_code >= 500 or response.status_code == 429:
-                raise ProviderTransientError("Google Health returned a transient service error")
-            if response.status_code >= 400:
-                raise ProviderProtocolError("Google Health rejected the data-point request")
+                ) from None
             try:
-                payload = response.json()
-            except ValueError as error:
-                raise ProviderProtocolError("Google Health returned invalid JSON") from error
-            if type(payload) is not dict or type(payload.get("dataPoints", [])) is not list:
+                payload = json.loads(body, parse_float=Decimal)
+            except (InvalidOperation, RecursionError, ValueError):
+                raise ProviderProtocolError("Google Health returned invalid JSON") from None
+            raw_points = payload.get("dataPoints", []) if type(payload) is dict else None
+            if type(raw_points) is not list:
                 raise ProviderProtocolError("Google Health response has invalid dataPoints")
-            for point in payload.get("dataPoints", []):
+            if len(points) + len(raw_points) > self.max_total_points:
+                raise ProviderProtocolError("Google Health data-point limit was reached")
+            for point in raw_points:
                 if type(point) is not dict:
                     raise ProviderProtocolError("Google Health dataPoints must be objects")
                 points.append(point)
-            page_token = payload.get("nextPageToken")
-            if page_token is None:
+            next_page_token = payload.get("nextPageToken")
+            if next_page_token is None or next_page_token == "":
                 return points
-            if type(page_token) is not str or not page_token:
+            if type(next_page_token) is not str:
                 raise ProviderProtocolError("Google Health nextPageToken is invalid")
+            if next_page_token in seen_page_tokens:
+                raise ProviderProtocolError("Google Health returned a repeated page token")
+            seen_page_tokens.add(next_page_token)
             if page_number + 1 == self.max_pages:
                 raise ProviderProtocolError("Google Health page limit was reached")
+            page_token = next_page_token
         raise ProviderProtocolError("Google Health page limit was reached")
+
+    def _validate_page_limits(self) -> None:
+        for value, label in (
+            (self.max_pages, "page"),
+            (self.max_page_response_bytes, "page response byte"),
+            (self.max_total_points, "data-point"),
+        ):
+            if type(value) is not int or value < 1:
+                raise ProviderProtocolError(f"Google Health {label} limit must be positive")
+
+    def _raise_for_response_status(self, response: httpx.Response) -> None:
+        if 300 <= response.status_code < 400:
+            raise ProviderProtocolError("Google Health redirects are not allowed")
+        if response.status_code >= 500 or response.status_code == 429:
+            raise ProviderTransientError("Google Health returned a transient service error")
+        if response.status_code >= 400:
+            raise ProviderProtocolError("Google Health rejected the data-point request")
+
+    def _read_bounded_response(self, response: httpx.Response) -> bytes:
+        body = bytearray()
+        chunk_size = min(_RESPONSE_READ_CHUNK_BYTES, self.max_page_response_bytes)
+        for chunk in response.iter_bytes(chunk_size=chunk_size):
+            if len(body) + len(chunk) > self.max_page_response_bytes:
+                raise ProviderProtocolError("Google Health response exceeded the page byte limit")
+            body.extend(chunk)
+        return bytes(body)
 
 
 def map_google_steps(data_point: dict[str, Any], *, source_origin: str) -> StepInterval:
@@ -131,7 +228,13 @@ def map_google_steps(data_point: dict[str, Any], *, source_origin: str) -> StepI
         raise ProviderProtocolError(
             "Google Health steps interval exceeds the supported 36-hour duration"
         )
-    count = _int64(steps.get("count"), "steps.count")
+    # A present, valid steps interval with no count is Google's list/reconcile
+    # representation of an observed true zero. A null or malformed count still fails.
+    count = (
+        0
+        if "count" not in steps
+        else _bounded_int64(steps["count"], "steps.count", minimum=0, maximum=1_000_000)
+    )
     start_utc = start.astimezone(UTC)
     end_utc = end.astimezone(UTC)
     start_offset = _observed_offset(interval.get("startUtcOffset"), "steps.startUtcOffset")
@@ -157,7 +260,14 @@ def map_google_heart_rate(data_point: dict[str, Any], *, source_origin: str) -> 
     heart_rate = _object(data_point.get("heartRate"), "heartRate")
     sample_time = _object(heart_rate.get("sampleTime"), "heartRate.sampleTime")
     sample = _time(sample_time.get("physicalTime"), "heartRate.sampleTime.physicalTime")
-    bpm = _int64(heart_rate.get("beatsPerMinute"), "heartRate.beatsPerMinute")
+    # This is the raw heart-rate stream. Aggregate values from other data types
+    # are intentionally not used as substitutes for individual samples.
+    bpm = _bounded_int64(
+        heart_rate.get("beatsPerMinute"),
+        "heartRate.beatsPerMinute",
+        minimum=1,
+        maximum=300,
+    )
     sample_utc = sample.astimezone(UTC)
     offset = _observed_offset(sample_time.get("utcOffset"), "heartRate.sampleTime.utcOffset")
     return HeartRateSample(
@@ -276,7 +386,12 @@ def _google_sleep_summary(sleep: dict[str, Any]) -> dict[str, int] | None:
     if "minutesAsleep" not in summary_object:
         return None
     return {
-        "asleep_minutes": _int64(summary_object["minutesAsleep"], "sleep.summary.minutesAsleep")
+        "asleep_minutes": _bounded_int64(
+            summary_object["minutesAsleep"],
+            "sleep.summary.minutesAsleep",
+            minimum=0,
+            maximum=_INT64_MAX,
+        )
     }
 
 
@@ -322,9 +437,10 @@ def _sleep_stages_status(
 
 
 def _source_key(data_point: dict[str, Any], measure: str, fallback: dict[str, Any]) -> str:
-    name = data_point.get("name")
-    if type(name) is str and name:
-        return f"private-name:{hashlib.sha256(name.encode('utf-8')).hexdigest()}"
+    for field in ("dataPointName", "name"):
+        name = data_point.get(field)
+        if type(name) is str and name:
+            return f"private-name:{hashlib.sha256(name.encode('utf-8')).hexdigest()}"
     digest = hashlib.sha256(json.dumps(fallback, sort_keys=True).encode("utf-8")).hexdigest()
     return f"derived:{measure}:{digest}"
 
@@ -353,19 +469,64 @@ def _time(value: Any, field: str) -> datetime:
         raise ProviderProtocolError(f"{field} must be an RFC3339 timestamp")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as error:
-        raise ProviderProtocolError(f"{field} must be an RFC3339 timestamp") from error
+    except ValueError:
+        raise ProviderProtocolError(f"{field} must be an RFC3339 timestamp") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ProviderProtocolError(f"{field} must include an offset")
     return parsed
 
 
+def _filter_time(value: Any, field: str) -> datetime:
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ProviderProtocolError(f"{field} must be an aware datetime")
+    return value.astimezone(UTC)
+
+
+def _format_filter_time(value: datetime) -> str:
+    timespec = "microseconds" if value.microsecond else "seconds"
+    return value.astimezone(UTC).isoformat(timespec=timespec).replace("+00:00", "Z")
+
+
 def _int64(value: Any, field: str) -> int:
-    if type(value) is not str or not _INT64.fullmatch(value):
-        raise ProviderProtocolError(f"{field} must be a non-negative integer string")
-    parsed = int(value)
-    if parsed > _INT64_MAX:
+    if type(value) is bool:
+        raise ProviderProtocolError(f"{field} must be an integer")
+    if type(value) is int:
+        parsed = value
+    elif type(value) is float:
+        if (
+            not math.isfinite(value)
+            or not value.is_integer()
+            or abs(value) > _MAX_LOSSLESS_FLOAT_INTEGER
+        ):
+            raise ProviderProtocolError(f"{field} must be a lossless integer")
+        parsed = int(value)
+    elif type(value) is Decimal:
+        if not value.is_finite() or value != value.to_integral_value():
+            raise ProviderProtocolError(f"{field} must be an integer")
+        if value < _INT64_MIN or value > _INT64_MAX:
+            raise ProviderProtocolError(f"{field} exceeds signed 64-bit storage")
+        parsed = int(value)
+    elif type(value) is str and _INT64.fullmatch(value):
+        try:
+            decimal_value = Decimal(value)
+        except InvalidOperation:
+            raise ProviderProtocolError(f"{field} must be an integer") from None
+        if not decimal_value.is_finite() or decimal_value != decimal_value.to_integral_value():
+            raise ProviderProtocolError(f"{field} must be an integer")
+        if decimal_value < _INT64_MIN or decimal_value > _INT64_MAX:
+            raise ProviderProtocolError(f"{field} exceeds signed 64-bit storage")
+        parsed = int(decimal_value)
+    else:
+        raise ProviderProtocolError(f"{field} must be an integer")
+    if not _INT64_MIN <= parsed <= _INT64_MAX:
         raise ProviderProtocolError(f"{field} exceeds signed 64-bit storage")
+    return parsed
+
+
+def _bounded_int64(value: Any, field: str, *, minimum: int, maximum: int) -> int:
+    parsed = _int64(value, field)
+    if not minimum <= parsed <= maximum:
+        raise ProviderProtocolError(f"{field} is outside supported bounds")
     return parsed
 
 
@@ -379,7 +540,7 @@ def _observed_offset(value: Any, field: str) -> int:
     if type(value) is not str:
         raise ProviderProtocolError(f"{field} must be a duration string")
     match = _DURATION_SECONDS.fullmatch(value)
-    if match is None:
+    if match is None or (match.group(2) is not None and match.group(2).strip("0")):
         raise ProviderProtocolError(f"{field} must be a whole-second duration")
     seconds = int(match.group(1))
     if not -64_800 <= seconds <= 64_800:

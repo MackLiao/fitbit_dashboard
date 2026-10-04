@@ -230,20 +230,42 @@ parser, normalization, publication, provenance, and authorization path as an
 upload. It is visibly marked mock and requires explicit non-production demo
 mode.
 
-The Google Health v4 adapter currently contains a controlled schema mapper and
-bounded HTTP pagination only. It maps step intervals, heart-rate sample times,
-sleep intervals/stages, optional data-point names, original offsets, and
-`sleep.summary.minutesAsleep`; it caps steps/heart-rate pages at 10,000 and
-sleep pages at 25. Google serializes Timestamp values as UTC `Z` values, with
-observed offsets supplied separately (`heartRate.sampleTime.utcOffset` for HR).
+The Google Health v4 adapter maps only the supported raw `steps`, `heart-rate`,
+and `sleep` streams. It supports the ordinary list endpoint and the reconciled
+`GET /v4/users/me/dataTypes/{dataType}/dataPoints:reconcile` endpoint. Every
+reconciled request fixes `dataSourceFamily` to
+`users/me/dataSourceFamilies/google-wearables`, so it includes tracker-device
+data and excludes manually logged data. Pages cap steps/heart-rate at 10,000
+and sleep at 25; the adapter also caps a response body at 8 MiB, a request at
+100 pages, and a result at 100,000 points. It streams and bounds each body
+before JSON decoding, refuses redirects, rejects repeated continuation tokens,
+and exposes no request URL, token, raw body, metadata, or private identifier in
+an error.
+
+`build_google_health_filter(data_type, start, end)` accepts only aware,
+positive datetime ranges and emits quoted UTC half-open filters. It uses
+`steps.interval.start_time`, `heart_rate.sample_time.physical_time`, or
+`sleep.interval.end_time` as required by the raw stream. Google serializes
+Timestamp values as UTC `Z` values, with observed offsets supplied separately
+(for example `heartRate.sampleTime.utcOffset` for HR). Each offset is required;
+whole-second Duration forms such as `"0.000s"` are accepted, but a real
+fractional offset or a missing offset is rejected rather than defaulted to UTC.
 The mapper computes local dates from the UTC instant plus that observed offset;
-it does not require a textual timestamp offset match. Sleep revision times are
-read from `sleep.updateTime` / `sleep.createTime`. Google's `stagesStatus` is a
-STAGES-algorithm outcome: a processed CLASSIC session with actual
-ASLEEP/RESTLESS segments remains available even when that outcome is
-`REJECTED_*`; unprocessed sessions remain pending. No OAuth flow, token
-storage, credential transport, account linking, or live worker wiring exists.
-Runtime capability metadata therefore reports live Google collection
+it does not require a textual timestamp offset match.
+
+A present valid steps interval whose `count` is omitted is Google's true-zero
+representation and is normalized as zero; an absent interval is still absent.
+Raw int64 values accept lossless ProtoJSON string, integer, or integral finite
+float representations, then enforce steps `[0, 1000000]` and raw HR `[1, 300]`.
+Aggregate heart-rate values are not substituted for raw samples. Standard data
+point `name` and reconciled `dataPointName` identities are SHA-256-hashed before
+they become an internal source key. Sleep revision times are read from
+`sleep.updateTime` / `sleep.createTime`; unknown sleep types remain unsupported.
+Google's `stagesStatus` is a STAGES-algorithm outcome: a processed CLASSIC
+session with actual ASLEEP/RESTLESS segments remains available even when that
+outcome is `REJECTED_*`; unprocessed sessions remain pending. No OAuth flow,
+token storage, credential transport, account linking, or live worker wiring
+exists. Runtime capability metadata therefore reports live Google collection
 unavailable, and production refuses `GOOGLE_HEALTH_ENABLED=true` instead of
 pretending a mock source is live.
 

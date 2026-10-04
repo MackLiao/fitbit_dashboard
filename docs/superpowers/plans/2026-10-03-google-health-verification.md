@@ -32,15 +32,20 @@ passes lint and formatting. Independent specification and quality reviews approv
 
 ## Task 2: Current schema boundary
 
-- [ ] Add fixtures that fail on omitted zero-step count and empty final page token.
-- [ ] Implement true-zero semantics and repeated-token detection in `app/providers.py`.
-- [ ] Add `reconcile_data_points` with the documented endpoint, source family,
+- [x] Add fixtures that fail on omitted zero-step count and empty final page token.
+- [x] Implement true-zero semantics and repeated-token detection in `app/providers.py`.
+- [x] Add `reconcile_data_points` with the documented endpoint, source family,
   bounded response/page sizes, and stable `dataPointName` identity.
-- [ ] Add a validated UTC filter builder for the three supported raw data types.
-- [ ] Test empty response, pagination limit/repetition, timezone boundaries,
+- [x] Add a validated UTC filter builder for the three supported raw data types.
+- [x] Test empty response, pagination limit/repetition, timezone boundaries,
   integer representations, fractional rejection, missing offsets, and unsupported
   sleep type. Preserve the distinction between raw and aggregate measurements.
-- [ ] Update the provider section of the data contract; review and run tests.
+- [x] Update the provider section of the data contract; review and run tests.
+
+Task 2 verified: 51 provider tests and 28 credential tests pass (79 total).
+Independent specification and quality reviews approved. JSON numeric precision
+is preserved through Decimal decoding before integral-value validation. Full
+backend lint passes from both repository and backend working directories.
 
 ## Task 3: One-day OAuth verification
 
