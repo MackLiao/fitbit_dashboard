@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEMO_CONSENT_DOCUMENT_VERSION = "demo-nonproduction-v1"
@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     mock_sync_interval_minutes: int = Field(default=1_440, ge=5, le=43_200)
     google_health_enabled: bool = False
     google_health_base_url: str = "https://health.googleapis.com/v4"
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: SecretStr | None = None
+    google_oauth_redirect_uri: str | None = None
 
     @model_validator(mode="after")
     def validate_security(self) -> Settings:

@@ -1,0 +1,99 @@
+# Google Health credential setup
+
+This setup validates a Google OAuth client file locally. It does not contact
+Google, enable the application's Google Health integration, exchange an OAuth
+code, store a token, or publish health data into Fieldwork.
+
+## 1. Configure the Google Cloud OAuth client
+
+In the Google Cloud project that has the Google Health API enabled:
+
+1. Create a separate OAuth 2.0 client with the application type **Web
+   application**, named for local verification. Preserve existing study clients.
+2. Add this exact authorized redirect URI for the local diagnostic:
+
+   ```text
+   http://127.0.0.1:8765/oauth/callback
+   ```
+
+3. Download that client's JSON file.
+
+Do not use an installed-app JSON file, service-account key, API key, Gmail
+password, or a copied client secret. The installer accepts only the downloaded
+top-level `web` OAuth client JSON format.
+
+The loopback redirect above belongs to the later isolated credential and schema
+diagnostic. A future application OAuth callback must be registered separately;
+it is not the Fieldwork demo application's port or callback.
+
+## 2. Validate the downloaded file without writing anything
+
+From the repository root, run:
+
+```sh
+python3 scripts/google-health-credentials.py check /secure/path/client_secret.json
+```
+
+The command validates the local file shape, Google endpoint fields, and the
+registered redirect URI. It does not test Google API access.
+
+If the client uses a different already-registered safe redirect URI, pass it
+explicitly and ensure the value exactly matches an entry in `web.redirect_uris`:
+
+```sh
+python3 scripts/google-health-credentials.py check /secure/path/client_secret.json \
+  --redirect-uri https://example.org/oauth/callback
+```
+
+An HTTP redirect is accepted only for literal loopback IP addresses or
+`localhost`. A remote callback must use HTTPS. Redirects with credentials, query
+parameters, or fragments are rejected.
+
+## 3. Install the local environment file
+
+After the check succeeds, run:
+
+```sh
+python3 scripts/google-health-credentials.py install /secure/path/client_secret.json
+```
+
+This creates `.local/google-health/environment.sh`. The file has mode `0600`; its
+containing local directories have mode `0700`. It exports only:
+
+```text
+GOOGLE_OAUTH_CLIENT_ID
+GOOGLE_OAUTH_CLIENT_SECRET
+GOOGLE_OAUTH_REDIRECT_URI
+```
+
+The installer does not overwrite `.env`, set `GOOGLE_HEALTH_ENABLED=true`, source
+the downloaded JSON, or make network requests. It refuses to replace an existing
+environment file unless you inspect it and explicitly rerun with `--replace`:
+
+```sh
+python3 scripts/google-health-credentials.py install /secure/path/client_secret.json --replace
+```
+
+When the separate loopback diagnostic is ready, source the local file only in the
+terminal used for that diagnostic:
+
+```sh
+. ./.local/google-health/environment.sh
+```
+
+Keep the client JSON and generated environment file private. The generated
+environment file is ignored through `.local/`; store a downloaded client JSON
+outside the repository or confirm it is ignored before use. Do not add either to
+source control or copy their values into `.env`.
+
+Share only the downloaded file's local path when requesting setup assistance.
+If a client secret has been pasted into chat or another shared location, replace
+it in the Cloud Console and download the updated JSON before using real data.
+
+## Current boundary
+
+These steps prepare credential verification only. Fieldwork's current Google
+Health transport remains disabled, and the current accounts and consent path are
+synthetic demonstration data. An authorized, isolated loopback OAuth diagnostic
+and a reviewed real enrollment/consent design must precede any application data
+publication.
