@@ -81,7 +81,7 @@ configured for this stage.
 - [x] Validate the operator's client JSON without printing its contents and install
   private environment exports. At the operator's explicit request, the JSON was
   assembled locally from supplied client details and the verified callback.
-- [ ] Run live verification after the account holder completes Google authorization,
+- [x] Run live verification after the account holder completes Google authorization,
   using October 2, 2026 (the requested yesterday) as the UTC query date.
 - [x] Record any still-missing client/account authorization as pending, never as
   successful validation or completed application sync.
@@ -89,10 +89,9 @@ configured for this stage.
 The reviewed diagnostic is integrated into the main checkout at `33280f7`, with
 locked dependencies installed in its separate backend virtual environment. The
 operator's private environment was loaded and a system-browser authorization was
-launched for `2026-10-02`. That attempt ended with `callback_invalid` without an
-accepted authorization callback. No Google Health data was read; live credential,
-identity, API access, and observed-schema verification remain pending a new
-account-holder authorization attempt. The application's live sync remains disabled.
+launched for `2026-10-02`. That initial attempt ended with `callback_invalid`
+without an accepted authorization callback. The successful later diagnostic is
+recorded below; the application's live sync remains disabled.
 
 ## Callback recovery correction, October 4
 
@@ -113,13 +112,26 @@ still terminates the attempt. Browser text should direct users to the latest lin
   Preserve all token, scope, identity, state, PKCE, and read-only boundaries.
 - [x] Obtain Terra implementation plus Astra specification and quality reviews,
   run focused tests/lint, and integrate into the main checkout.
-- [ ] Start one fresh manual-link attempt with a 15-minute callback window. Share
+- [x] Start one fresh manual-link attempt with a 15-minute callback window. Share
   only that current link; keep it running while the operator completes consent.
 
 Terra established eight failing recovery cases before the fix. All 49 diagnostic
 tests now pass, independently verified by the parent and specification reviewer.
 Lint, touched-file formatting, and diff checks pass. Both Astra reviews approved.
 Only synthetic fixtures and localhost sockets were used for these checks.
+
+## Live diagnostic result, October 4
+
+After integrating the callback fix at `5acbd5e`, the operator completed a fresh
+authorization. Google accepted the token exchange, returned a linked health
+identity, and granted all three requested read scopes. Reconciled steps,
+heart-rate, and sleep endpoints were accessible for the `2026-10-02` UTC window;
+each returned zero records (`endpoint_accessible_empty`). The diagnostic returned
+exit status 2 / partial, as designed for an empty day. This verifies client
+credentials, authorization, linked identity, and endpoint access. It does not
+verify the schema of populated records or establish that other dates are empty.
+No tokens or raw responses were retained or observations published to the app.
+The next check needs a date known to contain data in the authorized test account.
 
 ## Application integration follow-through (reviewed, not implemented)
 
@@ -161,5 +173,6 @@ their fixtures before activation:
 Launch still requires the lab's approved consent/version and collection/retention
 policy, deployment callback and key custody, and final backfill dates. Those inputs
 do not prevent code preparation. The operator-supplied client was reconstructed
-locally at their explicit request, validated, and installed privately; no account
-authorization or real API response has yet been verified.
+locally at their explicit request, validated, and installed privately. Client
+authorization and real endpoint access are now verified; populated-record schema
+verification and application sync are still pending.

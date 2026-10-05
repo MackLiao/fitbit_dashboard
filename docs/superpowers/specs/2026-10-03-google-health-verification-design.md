@@ -8,7 +8,10 @@ supplied. The operator subsequently provided the client values and explicitly
 requested local JSON creation because the embedded browser could not download
 the file. The private credential file and environment exports are installed;
 their permissions, Git exclusion, and registered loopback callback were checked.
-Account authorization and real API verification remain pending.
+On October 4, the live diagnostic verified client authorization, a linked health
+identity, all three read scopes, and access to the reconciled endpoints. The
+selected `2026-10-02` UTC day returned zero records in each stream; validation
+against populated real records remains pending.
 
 ## Integration sequence
 
@@ -25,8 +28,8 @@ Account authorization and real API verification remain pending.
    counts and controlled errors, never token values, health values, or account
    identifiers. Do not write observations into Fieldwork's demo database.
 4. Use the authorized response to verify schema assumptions before wiring durable
-   application sync. The client is installed; this step is pending account-holder
-   authorization. Production publication also needs a reviewed real consent path:
+   application sync. Authorization and endpoint access are verified; populated
+   records are still needed. Production publication also needs a reviewed real consent path:
    current accounts, seeded studies, and consent text are explicitly synthetic.
    Participant research under either account model also needs the applicable
    review-board approval/waiver and Google's health-research attestation. These
