@@ -131,6 +131,26 @@ callback from an older link is declined in the browser and does not stop the
 current wait or exchange its code; return to the latest link to finish the
 current session.
 
+### When the date with data is unknown
+
+The isolated `app.google_discovery.discover_google_health_dates` helper accepts
+the same memory-only grant and an explicit half-open UTC date range of at most
+1,096 days. It checks the linked identity and searches only the three authorized
+Google-wearables reconciled streams. It requests five records per page, follows
+empty intermediate pages, and stops at the first populated page per stream.
+The ceiling is one identity request plus five pages for each stream.
+
+The result reports found UTC dates and sample validation, not a complete import
+or the newest date in the account. Steps use the interval start, heart rate uses
+the sample instant, and sleep uses the session end. A finished empty search
+means no matching reconciled wearable records were returned inside this range;
+it says nothing about other dates or source families. Failed or truncated
+searches remain incomplete. Health values, identifiers, tokens, and raw
+responses stay out of the report and are not saved.
+
+Run discovery and validation within one authorization process. Once that
+process exits, its token is discarded; a later search needs fresh authorization.
+
 ## Current boundary
 
 This diagnostic is an operator-only verification boundary. Fieldwork's
