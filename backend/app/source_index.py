@@ -13,6 +13,7 @@ from datetime import date
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
+from sqlalchemy.orm import aliased
 
 from app.models import (
     CurrentObservationIdentity,
@@ -79,6 +80,38 @@ def persist_source_candidates(
     # The application session disables autoflush.  Publication must query these
     # new source rows with locks immediately after this operation.
     db.flush()
+
+
+def load_heart_rate_day_identities(db: OrmSession, *, participant_id: uuid.UUID, local_day: date):
+    """Load a single local day plus its exact physical-time peers.
+
+    Heart-rate samples are instants, not overlapping intervals. An SQL semijoin
+    includes equivalent instants recorded with other offsets without materializing
+    a multi-day halo of unrelated high-frequency readings.
+    """
+    primary = aliased(CurrentObservationIdentity)
+    times = select(primary.sample_time_utc).where(
+        primary.participant_id == participant_id,
+        primary.metric == PartitionMetric.HEART_RATE,
+        primary.local_date == local_day,
+    )
+    identities = list(
+        db.scalars(
+            select(CurrentObservationIdentity)
+            .where(
+                CurrentObservationIdentity.participant_id == participant_id,
+                CurrentObservationIdentity.metric == PartitionMetric.HEART_RATE,
+                CurrentObservationIdentity.sample_time_utc.in_(times),
+            )
+            .execution_options(populate_existing=True)
+            .order_by(CurrentObservationIdentity.id)
+            .limit(MAX_RECONCILIATION_SOURCE_ROWS + 1)
+            .with_for_update()
+        )
+    )
+    if len(identities) > MAX_RECONCILIATION_SOURCE_ROWS:
+        raise SourceIndexError("too many source observations in one heart-rate day")
+    return identities
 
 
 def load_candidate_identities(

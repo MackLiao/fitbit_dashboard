@@ -135,7 +135,7 @@ def test_backup_inventory_rejects_a_symlinked_private_root_without_chmodding_tar
 def test_container_backup_can_supply_a_safe_immutable_application_revision(tmp_path) -> None:
     backup = _backup_module()
     assert backup._application_revision(tmp_path, "a" * 40) == "a" * 40
-    assert backup.EXPECTED_ALEMBIC_REVISION == "20260919_0008"
+    assert backup.EXPECTED_ALEMBIC_REVISION == "20261004_0009"
     backup._validate_utc_timestamp("2026-09-19T22:00:00+00:00")
     with pytest.raises(backup.BackupError, match="application revision"):
         backup._application_revision(tmp_path, "not-a-commit")

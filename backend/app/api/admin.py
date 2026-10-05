@@ -191,7 +191,7 @@ def update_study(
     db: DatabaseSession,
     auth: AuthContext = Depends(require_admin_write),
 ) -> Study:
-    study = db.get(Study, study_id)
+    study = db.scalar(select(Study).where(Study.id == study_id).with_for_update())
     if study is None:
         raise _not_found("Study")
     changes = payload.model_dump(exclude_none=True)
@@ -200,6 +200,35 @@ def update_study(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="No study changes were supplied.",
         )
+    if "consent_version" in changes or "consent_text" in changes:
+        if (
+            not payload.consent_version
+            or not payload.consent_text
+            or payload.consent_version.startswith("demo-")
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Supply a non-demo version and the full approved study consent text.",
+            )
+        # Versions are immutable; evidence retains the exact accepted text.
+        from app.models import ConsentRecord, Enrollment
+
+        prior = db.scalar(
+            select(ConsentRecord.id)
+            .join(Enrollment)
+            .where(
+                Enrollment.study_id == study.id,
+                ConsentRecord.document_version == payload.consent_version,
+                ConsentRecord.document_text != payload.consent_text,
+            )
+        )
+        if prior or (
+            study.consent_version == payload.consent_version
+            and study.consent_text != payload.consent_text
+        ):
+            raise HTTPException(
+                status_code=409, detail="Use a new version when changing the consent text."
+            )
     for key, value in changes.items():
         setattr(study, key, value)
     record_audit(

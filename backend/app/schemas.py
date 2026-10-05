@@ -128,11 +128,17 @@ class StudyCreateRequest(APIModel):
 
 
 class StudyUpdateRequest(APIModel):
+    consent_version: str | None = Field(
+        default=None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9._-]+$"
+    )
+    consent_text: str | None = Field(default=None, min_length=20, max_length=50000)
     name: str | None = Field(default=None, min_length=1, max_length=240)
     is_active: bool | None = None
 
 
 class StudyResponse(APIModel):
+    consent_version: str | None = None
+    consent_text: str | None = None
     id: uuid.UUID
     code: str
     name: str
@@ -223,7 +229,9 @@ class MembershipResponse(APIModel):
 
 
 class ConsentGrantRequest(APIModel):
-    document_version: Literal["demo-nonproduction-v1"] = DEMO_CONSENT_DOCUMENT_VERSION
+    document_version: str = Field(
+        default=DEMO_CONSENT_DOCUMENT_VERSION, min_length=1, max_length=100
+    )
 
 
 class SharingUpdateRequest(APIModel):
@@ -240,6 +248,9 @@ class PatientParticipationResponse(APIModel):
     sharing_enabled: bool
     consent_status: ConsentStatus | None
     consent_document_version: str | None
+    real_consent_available: bool = False
+    offered_consent_version: str | None = None
+    offered_consent_text: str | None = None
     demo_consent_available: bool
     consent_notice: str
 
@@ -276,6 +287,9 @@ class SourceStatusResponse(APIModel):
     last_synced_at: datetime | None
     last_error_code: str | None
     disconnected_at: datetime | None
+    granted_metrics: list[str] = Field(default_factory=list)
+    backfill_complete: bool | None = None
+    history_next_date: date | None = None
 
 
 class SourceConnectResponse(APIModel):

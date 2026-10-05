@@ -17,6 +17,7 @@ import re
 import secrets
 import selectors
 import socket
+import threading
 import time
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
@@ -266,6 +267,7 @@ class BoundedTokenAdapter(BaseAdapter):
         transport: httpx.BaseTransport | None = None,
         timeout_seconds: float = _NETWORK_TIMEOUT_SECONDS,
     ) -> None:
+        self.last_status: int | None = None
         self._timeout_seconds = _positive_timeout(timeout_seconds)
         self._client = httpx.Client(
             transport=transport,
@@ -279,7 +281,9 @@ class BoundedTokenAdapter(BaseAdapter):
             raise requests.ConnectionError("Google token endpoint request was refused.")
         if kwargs.get("verify") is False:
             raise requests.ConnectionError("Google token endpoint TLS validation was refused.")
-        timeout = _positive_timeout(kwargs.get("timeout", self._timeout_seconds))
+        timeout = min(
+            self._timeout_seconds, _positive_timeout(kwargs.get("timeout", self._timeout_seconds))
+        )
         body = _request_body_bytes(request.body)
         try:
             with self._client.stream(
@@ -290,6 +294,7 @@ class BoundedTokenAdapter(BaseAdapter):
                 timeout=timeout,
                 follow_redirects=False,
             ) as upstream:
+                self.last_status = upstream.status_code
                 if upstream.status_code != 200:
                     raise requests.ConnectionError("Google token endpoint response was refused.")
                 content = _read_bounded_httpx_response(upstream, _TOKEN_RESPONSE_MAX_BYTES)
@@ -1011,8 +1016,16 @@ def _request_body_bytes(value: Any) -> bytes:
         raise requests.ConnectionError("Google token endpoint request was refused.") from None
 
 
+_TRANSPORT_LOG_LOCK = threading.RLock()
+_TRANSPORT_LOG_USERS = 0
+_TRANSPORT_LOG_LEVELS: dict[logging.Logger, int] = {}
+
+
 @contextmanager
 def _suppress_sensitive_transport_logging() -> Any:
+    # Reference counting keeps overlapping requests suppressed without holding a
+    # process lock during network/database I/O (which could invert worker locks).
+    global _TRANSPORT_LOG_USERS
     roots = (
         "google.auth",
         "google_auth_oauthlib",
@@ -1023,19 +1036,24 @@ def _suppress_sensitive_transport_logging() -> Any:
         "requests_oauthlib",
         "urllib3",
     )
-    logger_names = set(roots)
-    for name, logger in logging.Logger.manager.loggerDict.items():
-        if isinstance(logger, logging.Logger) and any(
-            name == root or name.startswith(f"{root}.") for root in roots
-        ):
-            logger_names.add(name)
-    saved: list[tuple[logging.Logger, int]] = []
-    for name in sorted(logger_names):
-        logger = logging.getLogger(name)
-        saved.append((logger, logger.level))
-        logger.setLevel(max(logging.WARNING, logger.level))
+    with _TRANSPORT_LOG_LOCK:
+        logger_names = set(roots)
+        for name, logger in list(logging.Logger.manager.loggerDict.items()):
+            if isinstance(logger, logging.Logger) and any(
+                name == root or name.startswith(f"{root}.") for root in roots
+            ):
+                logger_names.add(name)
+        for name in sorted(logger_names):
+            logger = logging.getLogger(name)
+            _TRANSPORT_LOG_LEVELS.setdefault(logger, logger.level)
+            logger.setLevel(max(logging.WARNING, logger.level))
+        _TRANSPORT_LOG_USERS += 1
     try:
         yield
     finally:
-        for logger, level in saved:
-            logger.setLevel(level)
+        with _TRANSPORT_LOG_LOCK:
+            _TRANSPORT_LOG_USERS -= 1
+            if _TRANSPORT_LOG_USERS == 0:
+                for logger, level in _TRANSPORT_LOG_LEVELS.items():
+                    logger.setLevel(level)
+                _TRANSPORT_LOG_LEVELS.clear()

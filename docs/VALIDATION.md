@@ -566,10 +566,50 @@ files and both verified recovery snapshots remain intact.
 
 ### Remaining unexecuted validation
 
-Live Google OAuth/transport/worker sync is unimplemented and real Takeout archives
-are unsupported. Credentials alone do not close those implementation gaps. No
+The Google implementation gap was addressed in the October application work below;
+live in-app authorization remains unverified and real Takeout archives are unsupported. No
 container build/run, public HTTPS, PostgreSQL 16 container recovery, institutional
 consent integration, full native-resolution three-year benchmark, Lighthouse or
 clinical/regulatory certification result is claimed. Neither rejected BROWSER-QA
 access mutation nor expanded withdrawal browser QA was executed. Isolated automated
 boundary tests and native PostgreSQL 14 recovery evidence remain clearly separate.
+
+
+## October 4, 2026 — Google application integration
+
+Implemented directly in the root checkout without subagents, as requested.
+The full backend suite passed **359 tests** in isolated PostgreSQL schemas; the
+frontend suite passed **84 tests**. Ruff, TypeScript and the production build passed.
+After the final scheduler/UI changes, the 25 Google application tests and seven
+contribution/Google UI tests passed again, followed by a fresh production build.
+Logs are local-only under `.local/google-application-tests.log`,
+`.local/google-frontend-tests.log`, `.local/google-frontend-focused.log` and
+`.local/google-frontend-build.log`.
+
+New tests cover session-bound single-use OAuth/PKCE, actual partial-scope token
+exchange through Google's libraries with controlled HTTP responses, encrypted
+refresh storage/rotation, safe transient failures, consent version renewal,
+withdrawal before callback exchange, disconnect during authorization, identity
+uniqueness, consent-aware scheduling, failed-fetch atomicity, empty snapshot
+replacement, sleep deletion, preservation of ungranted metrics/other sources,
+and bounded per-day heart-rate reconciliation as history grows. Configuration
+installer tests verify private file modes, secret-free output and preservation
+of the encryption key on repeat invocation.
+
+The desktop browser inspected the real Carbon components using visibly marked
+local fixtures: Google scope/progress controls, patient consent acknowledgement
+and the administrator study-document editor. No real Google authorization or
+privileged account change occurred during this UI pass. A new mobile/theme
+matrix was not executed. Earlier browser validation remains historical evidence.
+
+Schema `20261004_0009` is applied by every isolated DB fixture. The new Compose
+Google overlay has code/static review only, not a container deployment rehearsal.
+The current native demo database was not migrated or reseeded; its services were
+not restarted. Private app configuration was generated and validated locally,
+without printing values; its real callback still requires Cloud registration.
+
+A prior memory-only diagnostic mapped twelve populated real Google samples.
+That evidence does not validate this application's refresh lifecycle or a
+persisted live import. The next live check requires the registered application
+callback, a non-demo installation, the lab's actual consent document and the
+participant authorizing the Google/Fitbit account with the recorded data.

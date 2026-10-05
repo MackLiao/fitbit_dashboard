@@ -15,7 +15,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session as OrmSession
 
 from app.access import AccessDenied
@@ -1166,6 +1166,7 @@ def _authorized_participants_statement(study_id: uuid.UUID):
     return (
         select(Participant)
         .join(Enrollment, Enrollment.participant_id == Participant.id)
+        .join(Study, Study.id == Enrollment.study_id)
         .join(
             ConsentRecord,
             (ConsentRecord.enrollment_id == Enrollment.id)
@@ -1177,6 +1178,13 @@ def _authorized_participants_statement(study_id: uuid.UUID):
             Enrollment.is_eligible.is_(True),
             Enrollment.sharing_enabled.is_(True),
             ConsentRecord.status == ConsentStatus.GRANTED,
+            or_(
+                Study.consent_version.is_(None),
+                and_(
+                    ConsentRecord.document_version == Study.consent_version,
+                    ConsentRecord.document_text == Study.consent_text,
+                ),
+            ),
         )
     )
 

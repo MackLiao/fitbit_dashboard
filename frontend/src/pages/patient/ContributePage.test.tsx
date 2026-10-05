@@ -34,7 +34,7 @@ describe('PatientContributePage', () => {
     const user = userEvent.setup()
     render(<ApiProvider value={api}><PatientContributePage /></ApiProvider>)
 
-    await user.upload(screen.getByLabelText('ZIP archive'), new File(['fixture'], 'fieldwork.zip', { type: 'application/zip' }))
+    await user.upload(await screen.findByLabelText('ZIP archive'), new File(['fixture'], 'fieldwork.zip', { type: 'application/zip' }))
     expect(screen.getByText('fieldwork.zip')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Upload archive' }))
 
@@ -95,8 +95,8 @@ describe('PatientContributePage', () => {
       const uploadPanel = screen.getByRole('heading', { name: 'Upload an archive' }).closest('section')
       expect(sourcePanel).not.toBeNull()
       expect(uploadPanel).not.toBeNull()
-      expect(within(sourcePanel!).getByText(/The mock historical sync completed and stored records are ready to review/)).toBeVisible()
-      expect(within(uploadPanel!).queryByText(/The mock historical sync completed and stored records are ready to review/)).not.toBeInTheDocument()
+      expect(within(sourcePanel!).getByText(/The source sync completed and stored records are ready to review/)).toBeVisible()
+      expect(within(uploadPanel!).queryByText(/The source sync completed and stored records are ready to review/)).not.toBeInTheDocument()
     })
   })
 

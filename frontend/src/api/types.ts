@@ -214,6 +214,9 @@ export type ProviderStatus = {
 }
 
 export type SourceStatus = {
+  granted_metrics?: MetricName[]
+  backfill_complete?: boolean | null
+  history_next_date?: string | null
   id: Id
   provider: 'mock' | 'google_health'
   is_mock: boolean
@@ -227,6 +230,9 @@ export type SourceStatus = {
 export type SourceConnect = { source: SourceStatus; job: JobReceipt }
 
 export type PatientParticipation = {
+  real_consent_available?: boolean
+  offered_consent_version?: string | null
+  offered_consent_text?: string | null
   enrollment_id: Id
   study_id: Id
   study_code: string
@@ -260,6 +266,8 @@ export type ExportReceipt = {
 }
 
 export type Study = {
+  consent_version?: string | null
+  consent_text?: string | null
   id: Id
   code: string
   name: string

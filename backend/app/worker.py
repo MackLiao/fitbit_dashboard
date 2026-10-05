@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import sessionmaker
 
 from app.exports import claim_next_export_job, process_claimed_export_job
+from app.google_connection import GoogleConnectionError
+from app.google_sync import process_google_sync, schedule_due_google_sources
 from app.ingestion import ArchiveFormatError, parse_synthetic_archive
 from app.jobs import (
     ClaimedJob,
@@ -67,6 +69,7 @@ def process_claimed_job(
     claim: ClaimedJob,
     *,
     allow_mock: bool = False,
+    settings: Settings | None = None,
 ) -> WorkerResult:
     """Process a claim across short transactions and recheck it before publication.
 
@@ -75,6 +78,17 @@ def process_claimed_job(
     """
 
     try:
+        with session_factory() as db:
+            provider = db.scalar(
+                select(SourceConnection.provider)
+                .join(IngestionJob, IngestionJob.source_connection_id == SourceConnection.id)
+                .where(IngestionJob.id == claim.job_id)
+            )
+        if provider == SourceProvider.GOOGLE_HEALTH:
+            if settings is None:
+                raise ProviderUnavailableError("Google collection configuration is unavailable.")
+            process_google_sync(session_factory, storage, claim, settings)
+            return WorkerResult(job_id=claim.job_id, status=JobStatus.SUCCEEDED)
         kind, archive_bytes, provenance = _prepare_input(
             session_factory, storage, claim, allow_mock=allow_mock
         )
@@ -112,6 +126,10 @@ def process_claimed_job(
             except Exception:
                 db.rollback()
                 raise
+    except GoogleConnectionError:
+        return _fail_after_error(
+            session_factory, claim, "google_reconnect_required", transient=False
+        )
     except PublicationAuthorizationError:
         return _cancel_after_error(session_factory, claim, "collection_not_authorized")
     except (ArchiveFormatError, PublicationValidationError) as error:
@@ -244,6 +262,7 @@ def run_worker_once(settings: Settings, *, schedule_sources: bool = True) -> Wor
     allow_mock = _synthetic_mode_enabled(settings)
     try:
         if schedule_sources:
+            schedule_due_google_sources(session_factory, settings)
             schedule_due_mock_sources(
                 session_factory,
                 allow_mock=allow_mock,
@@ -304,7 +323,9 @@ def run_worker_once(settings: Settings, *, schedule_sources: bool = True) -> Wor
                 db.rollback()
                 raise
         if claim is not None:
-            return process_claimed_job(session_factory, storage, claim, allow_mock=allow_mock)
+            return process_claimed_job(
+                session_factory, storage, claim, allow_mock=allow_mock, settings=settings
+            )
         if export_claim is not None:
             result = process_claimed_export_job(session_factory, storage, export_claim)
             return WorkerResult(
@@ -505,6 +526,14 @@ def _cancel_after_error(
     with session_factory() as db:
         try:
             job = cancel_claim(db, claim, code=code)
+            if job.source_connection_id:
+                source = db.scalar(
+                    select(SourceConnection)
+                    .where(SourceConnection.id == job.source_connection_id)
+                    .with_for_update()
+                )
+                if source and source.provider == SourceProvider.GOOGLE_HEALTH:
+                    source.last_error_code = code
             db.commit()
             return WorkerResult(job_id=claim.job_id, status=job.status, failure_code=code)
         except ClaimLostError:
@@ -526,6 +555,17 @@ def _fail_after_error(
     with session_factory() as db:
         try:
             job = fail_claim(db, claim, code=code, transient=transient, detail=detail)
+            if job.source_connection_id:
+                source = db.scalar(
+                    select(SourceConnection)
+                    .where(SourceConnection.id == job.source_connection_id)
+                    .with_for_update()
+                )
+                if source and source.provider == SourceProvider.GOOGLE_HEALTH:
+                    source.last_error_code = code
+                    if code == "google_reconnect_required":
+                        source.status = SourceConnectionStatus.ERROR
+                        source.next_sync_at = None
             db.commit()
             return WorkerResult(job_id=claim.job_id, status=job.status, failure_code=code)
         except ClaimLostError:

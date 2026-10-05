@@ -263,16 +263,25 @@ they become an internal source key. Sleep revision times are read from
 `sleep.updateTime` / `sleep.createTime`; unknown sleep types remain unsupported.
 Google's `stagesStatus` is a STAGES-algorithm outcome: a processed CLASSIC
 session with actual ASLEEP/RESTLESS segments remains available even when that
-outcome is `REJECTED_*`; unprocessed sessions remain pending. The application
-has no OAuth token storage, credential transport, account linking, or live
-worker wiring. `scripts/google-health-probe.py` is a separate operator-only,
-memory-only diagnostic: it validates a linked account and reads one UTC day
-through the adapter without opening Fieldwork Settings, the database, demo
-consent, publication, or a worker. It reports only safe statuses and counts;
-an accessible empty endpoint does not establish schema compatibility. Runtime
-capability metadata therefore reports live Google collection unavailable, and
-production refuses `GOOGLE_HEALTH_ENABLED=true` instead of pretending a mock
-source is live.
+outcome is `REJECTED_*`; unprocessed sessions remain pending.
+
+The opt-in application integration binds one private health identity to one
+participant, stores encrypted refresh grants and collects only actually granted
+measurement scopes under current lab-supplied consent. A job reconciles today and
+one historical UTC day, advancing its historical cursor only in the successful
+publication transaction. Complete successful physical windows replace that source's
+current candidates, including removals and logical-key moves. An ungranted stream
+is not an empty snapshot. Any requested stream/window failure preserves all prior
+current data and cursor state. Immutable source snapshots, partition revisions and
+sleep revisions remain available for lineage. Heart-rate reconciliation reads one
+local day and exact timestamp peers at a time, retaining the existing per-batch
+memory guard as history grows. [Google setup](GOOGLE_HEALTH_SETUP.md) describes
+configuration and the collection/revisit cadence.
+
+`scripts/google-health-probe.py` remains a separate operator-only, memory-only
+schema diagnostic that never publishes into the application. Runtime capability
+metadata reports Google availability only when explicitly configured in a
+non-demo installation.
 
 The sleep fallback follows the [Google Health v4 sleep summary
 reference](https://developers.google.com/health/reference/rest/v4/users.dataTypes.dataPoints#Sleep.SleepSummary): classic summaries count ASLEEP time, and staged

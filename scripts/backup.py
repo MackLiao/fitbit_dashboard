@@ -26,7 +26,7 @@ from typing import Any
 
 BACKUP_FORMAT = "fieldwork-backup/v1"
 FILES_FORMAT = "fieldwork-private-files/v1"
-EXPECTED_ALEMBIC_REVISION = "20260919_0008"
+EXPECTED_ALEMBIC_REVISION = "20261004_0009"
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DATABASE_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")

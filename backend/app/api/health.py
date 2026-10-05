@@ -13,7 +13,7 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/api", tags=["health"])
-EXPECTED_ALEMBIC_REVISION = "20260919_0008"
+EXPECTED_ALEMBIC_REVISION = "20261004_0009"
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -77,6 +77,6 @@ def runtime_config(request: Request) -> RuntimeConfigResponse:
     return RuntimeConfigResponse(
         demo_mode=demo_mode,
         mock_provider_available=demo_mode,
-        live_google_available=False,
+        live_google_available=bool(settings.google_health_enabled and not demo_mode),
         synthetic_archive_import_available=demo_mode,
     )

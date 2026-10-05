@@ -1,15 +1,17 @@
 # Fieldwork
 
-Fieldwork is a local research dashboard for a synthetic Fitbit-style study. It
+Fieldwork is a research dashboard for Fitbit studies, with a local synthetic demo. It
 has a React patient, researcher, and administrator interface; a FastAPI API;
 PostgreSQL; private file storage; and a separate durable worker. It was built
 fresh for this workspace: no legacy database or application was migrated.
 
 The supported local demonstration is synthetic. It accepts only the documented
 `fitbit-research-export/v1` ZIP fixture and provides a visibly mock source.
-Live Google OAuth, account linking, token storage, HTTP transport, and worker
-sync are not implemented. Adding credentials will not enable live collection.
-Real Google Takeout archives are unsupported and unverified.
+The opt-in Google integration supports personal account connections, encrypted
+refresh grants, versioned study consent, background history collection and
+patient controls. See [Google setup](docs/GOOGLE_HEALTH_SETUP.md) before enabling
+it on a non-demo installation. Live in-app authorization remains to be verified;
+real Google Takeout archives are unsupported.
 
 ## Run the local demonstration
 

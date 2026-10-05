@@ -21,6 +21,7 @@ from app.models import (
     EnrollmentStatus,
     MetricName,
     Participant,
+    Study,
 )
 from app.research import (
     ResearchLimitError,
@@ -56,7 +57,8 @@ router = APIRouter(prefix="/api/patient", tags=["patient participation"])
 
 def _demo_consent_available(settings: Settings, enrollment: Enrollment) -> bool:
     return bool(
-        settings.demo_mode
+        not enrollment.study.consent_version
+        and settings.demo_mode
         and settings.app_env != "production"
         and enrollment.status != EnrollmentStatus.WITHDRAWN
         and enrollment.is_eligible
@@ -78,7 +80,20 @@ def _participation_response(
         consent_status=consent.status if consent else None,
         consent_document_version=consent.document_version if consent else None,
         demo_consent_available=_demo_consent_available(settings, enrollment),
-        consent_notice=DEMO_CONSENT_NOTICE,
+        real_consent_available=bool(
+            enrollment.study.is_active
+            and enrollment.study.consent_version
+            and enrollment.study.consent_text
+            and enrollment.is_eligible
+            and enrollment.status != EnrollmentStatus.WITHDRAWN
+        ),
+        offered_consent_version=enrollment.study.consent_version,
+        offered_consent_text=enrollment.study.consent_text,
+        consent_notice=(
+            "Review the study document before agreeing to collection and sharing."
+            if enrollment.study.consent_version
+            else DEMO_CONSENT_NOTICE
+        ),
     )
 
 
@@ -465,11 +480,6 @@ def grant_consent(
     auth: AuthContext = Depends(csrf_auth),
 ) -> PatientParticipationResponse:
     settings = request.app.state.settings
-    if settings.app_env == "production" or not settings.demo_mode:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Demonstration consent is available only in explicit non-production demo mode.",
-        )
     enrollment = get_owned_enrollment(db, auth.user, enrollment_id, lock_for_update=True)
     if enrollment.status == EnrollmentStatus.WITHDRAWN:
         raise HTTPException(
@@ -480,12 +490,26 @@ def grant_consent(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="This participation is not eligible."
         )
+    study = db.scalar(select(Study).where(Study.id == enrollment.study_id).with_for_update())
+    if not study or not study.is_active:
+        raise HTTPException(status_code=409, detail="The study is inactive.")
+    real_document = bool(study.consent_version and study.consent_text)
+    if real_document:
+        if payload.document_version != study.consent_version:
+            raise HTTPException(
+                status_code=409, detail="The consent document changed. Review it again."
+            )
+    elif settings.app_env == "production" or not settings.demo_mode:
+        raise HTTPException(status_code=403, detail="A study consent document is required.")
+    elif payload.document_version != DEMO_CONSENT_DOCUMENT_VERSION:
+        raise HTTPException(status_code=422, detail="The consent document is unavailable.")
     latest = latest_consent(db, enrollment.id)
     enrollment.status = EnrollmentStatus.ACTIVE
     consent = ConsentRecord(
         enrollment_id=enrollment.id,
         revision=(latest.revision if latest else 0) + 1,
-        document_version=DEMO_CONSENT_DOCUMENT_VERSION,
+        document_version=payload.document_version,
+        document_text=study.consent_text if real_document else None,
         status=ConsentStatus.GRANTED,
         recorded_by_user_id=auth.user.id,
     )
@@ -497,7 +521,7 @@ def grant_consent(
         target_id=enrollment.id,
         actor_user_id=auth.user.id,
         study_id=enrollment.study_id,
-        details={"document_version": DEMO_CONSENT_DOCUMENT_VERSION},
+        details={"document_version": payload.document_version},
     )
     db.flush()
     return _participation_response(db, enrollment, settings)
@@ -511,6 +535,8 @@ def update_sharing(
     db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
 ) -> PatientParticipationResponse:
+    from app.access import real_consent_matches
+
     enrollment = get_owned_enrollment(db, auth.user, enrollment_id, lock_for_update=True)
     latest = latest_consent(db, enrollment.id)
     if payload.enabled and (
@@ -518,6 +544,7 @@ def update_sharing(
         or not enrollment.is_eligible
         or latest is None
         or latest.status != ConsentStatus.GRANTED
+        or (enrollment.study.consent_version and not real_consent_matches(enrollment.study, latest))
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

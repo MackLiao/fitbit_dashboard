@@ -1,0 +1,14 @@
+# Opt-in overlay. The base deployment remains disconnected from Google.
+# Supply a private dotenv file containing the Google OAuth settings and the
+# persistent token encryption key. Do not commit that file or bake it into images.
+services:
+  api:
+    env_file:
+      - ${FIELDWORK_GOOGLE_ENV_FILE:?set FIELDWORK_GOOGLE_ENV_FILE}
+    environment:
+      GOOGLE_HEALTH_ENABLED: "true"
+  worker:
+    env_file:
+      - ${FIELDWORK_GOOGLE_ENV_FILE:?set FIELDWORK_GOOGLE_ENV_FILE}
+    environment:
+      GOOGLE_HEALTH_ENABLED: "true"

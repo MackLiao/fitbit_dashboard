@@ -21,6 +21,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
@@ -281,6 +282,8 @@ class Study(Base):
     __tablename__ = "studies"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    consent_version: Mapped[str | None] = mapped_column(String(100))
+    consent_text: Mapped[str | None] = mapped_column(Text)
     code: Mapped[str] = mapped_column(String(48), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(240), nullable=False)
     is_active: Mapped[bool] = mapped_column(
@@ -435,6 +438,7 @@ class ConsentRecord(Base):
     )
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     document_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    document_text: Mapped[str | None] = mapped_column(Text)
     status: Mapped[ConsentStatus] = mapped_column(consent_status_enum, nullable=False)
     recorded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
@@ -539,6 +543,8 @@ class SourceConnection(Base):
         default=SourceConnectionStatus.ACTIVE,
         server_default=text("'active'"),
     )
+    generation: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, default=uuid.uuid4)
+    google_identity_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     private_reference: Mapped[str | None] = mapped_column(String(512))
     private_config: Mapped[dict[str, Any]] = mapped_column(
         JSON, nullable=False, default=dict, server_default=text("'{}'")
@@ -563,6 +569,35 @@ class SourceConnection(Base):
         back_populates="source_connection"
     )
     jobs: Mapped[list[IngestionJob]] = relationship(back_populates="source_connection")
+
+
+class GoogleGrant(Base):
+    """Only ciphertext is durable. Identity reservation lives on SourceConnection."""
+
+    __tablename__ = "google_grants"
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("source_connections.id", ondelete="CASCADE"), primary_key=True
+    )
+    encrypted_refresh_token: Mapped[str] = mapped_column(Text, nullable=False)
+    client_id: Mapped[str] = mapped_column(String(240), nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    history_start: Mapped[date] = mapped_column(Date, nullable=False)
+    history_next: Mapped[date] = mapped_column(Date, nullable=False)
+    backfill_complete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class GoogleOAuthAttempt(Base):
+    __tablename__ = "google_oauth_attempts"
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("source_connections.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    generation: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    encrypted_verifier: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class RawContribution(Base):

@@ -9,13 +9,14 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from itertools import islice
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import selectinload
 
@@ -59,6 +60,7 @@ from app.normalization import (
 from app.source_index import (
     SourceIndexError,
     load_candidate_identities,
+    load_heart_rate_day_identities,
     persist_source_candidates,
     read_current_source_rows,
 )
@@ -155,6 +157,13 @@ def select_current_dataset(
     return CurrentDatasetSelection(partition=partition, summary=summary)
 
 
+@dataclass(frozen=True)
+class SourceSnapshot:
+    generation: uuid.UUID
+    windows: tuple[tuple[datetime, datetime], ...]
+    metrics: frozenset[str]
+
+
 def publish_contribution(
     db: OrmSession,
     storage: PrivateStorage,
@@ -162,6 +171,7 @@ def publish_contribution(
     contribution: NormalizedContribution,
     *,
     provenance: ProvenanceKind,
+    snapshot: SourceSnapshot | None = None,
 ) -> PublicationReport:
     """Publish all current partition, summary, and sleep changes in one transaction.
 
@@ -170,7 +180,9 @@ def publish_contribution(
     """
 
     job = verify_claim(db, claim)
-    participant = _lock_collection_scope(db, job)
+    participant = assert_collection_authorized(
+        db, job.participant_id, real=provenance == ProvenanceKind.GOOGLE_HEALTH
+    )
     connection: SourceConnection | None = None
     if job.source_connection_id is not None:
         connection = db.scalar(
@@ -189,6 +201,14 @@ def publish_contribution(
         connection,
     )
 
+    replaced = {"steps": set(), "heart_rate": set(), "sleep": set()}
+    if provenance == ProvenanceKind.GOOGLE_HEALTH:
+        if snapshot is None or connection is None or snapshot.generation != connection.generation:
+            raise PublicationAuthorizationError("Google connection changed during collection.")
+        replaced = _replace_source_snapshot(db, participant.id, connection, contribution, snapshot)
+    elif snapshot is not None:
+        raise PublicationValidationError("Only Google collection can replace source windows.")
+
     published_partitions, deduplicated = _publish_metric(
         db,
         storage,
@@ -197,6 +217,7 @@ def publish_contribution(
         PartitionMetric.STEPS,
         contribution.steps,
         provenance,
+        replaced_dates=replaced["steps"],
     )
     heart_rate_partitions, heart_rate_deduplicated = _publish_metric(
         db,
@@ -206,6 +227,7 @@ def publish_contribution(
         PartitionMetric.HEART_RATE,
         contribution.heart_rate,
         provenance,
+        replaced_dates=replaced["heart_rate"],
     )
     published_sleep_sessions = _publish_sleep_sessions(
         db,
@@ -214,6 +236,8 @@ def publish_contribution(
         contribution.sleep_sessions,
         provenance,
     )
+    for day in sorted(replaced["sleep"]):
+        _rebuild_sleep_summary(db, participant.id, day)
     if connection is not None:
         connection.last_synced_at = datetime.now(UTC)
         connection.last_error_code = None
@@ -231,6 +255,87 @@ def publish_contribution(
         published_sleep_sessions=published_sleep_sessions,
         deduplicated_observations=deduplicated + heart_rate_deduplicated,
     )
+
+
+def _replace_source_snapshot(db, participant_id, connection, contribution, snapshot):
+    """Remove only this source's complete physical windows and moved logical keys.
+
+    Immutable source files, partitions and sleep revisions remain available for
+    export lineage. Unrequested metrics and other source namespaces are untouched.
+    """
+    if (
+        not snapshot.windows
+        or len(snapshot.windows) > 2
+        or not snapshot.metrics <= {"steps", "heart_rate", "sleep"}
+    ):
+        raise PublicationValidationError("Invalid Google snapshot scope.")
+    for start, end in snapshot.windows:
+        if start.tzinfo is None or end.tzinfo is None or end - start != timedelta(days=1):
+            raise PublicationValidationError("Invalid Google snapshot window.")
+    origin = f"sync:{connection.provider.value}:{connection.id}"
+    dates = {"steps": set(), "heart_rate": set(), "sleep": set()}
+    for metric, incoming in (
+        ("steps", contribution.steps),
+        ("heart_rate", contribution.heart_rate),
+        ("sleep", contribution.sleep_sessions),
+    ):
+        if metric not in snapshot.metrics:
+            if incoming:
+                raise PublicationValidationError("Google returned an ungranted measurement.")
+            continue
+        field = {
+            "steps": "start_time_utc",
+            "heart_rate": "sample_time_utc",
+            "sleep": "end_time_utc",
+        }[metric]
+        for row in incoming:
+            if not any(start <= getattr(row, field) < end for start, end in snapshot.windows):
+                raise PublicationValidationError(
+                    "Google returned a record outside its requested window."
+                )
+        model = CurrentSleepSession if metric == "sleep" else CurrentObservationIdentity
+        instant = getattr(SleepSessionRevision if metric == "sleep" else model, field)
+        base = select(model).where(
+            model.participant_id == participant_id, model.source_origin == origin
+        )
+        if metric == "sleep":
+            base = base.join(
+                SleepSessionRevision, SleepSessionRevision.id == model.session_revision_id
+            )
+        else:
+            base = base.where(model.metric == PartitionMetric(metric))
+        by_id = {}
+        conditions = [
+            or_(*(and_(instant >= start, instant < end) for start, end in snapshot.windows))
+        ]
+        keys = sorted({row.source_key for row in incoming})
+        conditions.extend(model.source_key.in_(keys[i : i + 500]) for i in range(0, len(keys), 500))
+        for condition in conditions:
+            rows = list(db.scalars(base.where(condition).limit(200001)))
+            for row in rows:
+                by_id[row.id] = row
+            if len(by_id) > 200000:
+                raise PublicationValidationError(
+                    "Google replacement window exceeds publication limits."
+                )
+        if metric == "sleep":
+            revisions = [
+                db.get(SleepSessionRevision, row.session_revision_id) for row in by_id.values()
+            ]
+            intervals = {(row.start_time_utc, row.end_time_utc) for row in revisions}
+            dates[metric].update(row.end_local_date for row in revisions)
+            dates[metric].update(
+                row.end_local_date
+                for _, row in _load_exact_current_sleep_peers(
+                    db, participant_id, intervals
+                ).values()
+            )
+        else:
+            dates[metric].update(row.local_date for row in by_id.values())
+        for row in by_id.values():
+            db.delete(row)
+        db.flush()
+    return dates
 
 
 def _tag_contribution_input(
@@ -336,8 +441,12 @@ def _lock_collection_scope(db: OrmSession, job: IngestionJob) -> Participant:
     return assert_collection_authorized(db, job.participant_id)
 
 
-def assert_collection_authorized(db: OrmSession, participant_id: uuid.UUID) -> Participant:
+def assert_collection_authorized(
+    db: OrmSession, participant_id: uuid.UUID, *, real: bool = False
+) -> Participant:
     """Lock fresh account/enrollment rows and require one collection-eligible study."""
+
+    from app.access import real_consent_matches
 
     db.flush()
     participant = _lock_participant(db, participant_id)
@@ -374,6 +483,8 @@ def assert_collection_authorized(db: OrmSession, participant_id: uuid.UUID) -> P
             .limit(1)
         )
         if consent is not None and consent.status == ConsentStatus.GRANTED:
+            if (real or study.consent_version) and not real_consent_matches(study, consent):
+                continue
             return participant
     raise PublicationAuthorizationError(
         "An active eligible consented sharing enrollment is required for collection."
@@ -400,8 +511,10 @@ def _publish_metric(
     metric: PartitionMetric,
     incoming: Sequence[StepInterval] | Sequence[HeartRateSample],
     provenance: ProvenanceKind,
+    *,
+    replaced_dates: set[date] | None = None,
 ) -> tuple[int, int]:
-    if not incoming:
+    if not incoming and not replaced_dates:
         return 0, 0
     _validate_metric_rows(metric, _group_metric_rows(incoming))
     direct_identities = _load_identities(db, participant_id, metric, incoming)
@@ -423,7 +536,7 @@ def _publish_metric(
         direct_identities,
         existing_source_rows,
     )
-    seed_dates = {row.local_date for row in incoming}
+    seed_dates = {row.local_date for row in incoming} | (replaced_dates or set())
     # Capture an old source date before persist_source_candidates moves its
     # identity.  A replacement can make an unchanged peer visible there.
     seed_dates.update(identity.local_date for identity in direct_identities.values())
@@ -442,6 +555,11 @@ def _publish_metric(
         )
         seed_dates.update(row.local_date for row in accepted)
         write_dates, context_dates = _reconciliation_dates(seed_dates)
+        if metric == PartitionMetric.HEART_RATE and provenance == ProvenanceKind.GOOGLE_HEALTH:
+            published, canonical_deduplicated = _publish_heart_rate_days(
+                db, storage, participant_id, write_dates, provenance
+            )
+            return published, deduplicated + canonical_deduplicated
         identities = load_candidate_identities(
             db,
             participant_id=participant_id,
@@ -458,6 +576,64 @@ def _publish_metric(
     except SourceIndexError as error:
         raise PublicationValidationError(str(error)) from error
     reconciled, canonical_deduplicated = _canonicalize_metric(metric, source_rows)
+    published = _write_metric_partitions(
+        db,
+        storage,
+        participant_id,
+        metric,
+        identities,
+        reconciled,
+        write_dates,
+        context_dates,
+        provenance,
+    )
+    return published, deduplicated + canonical_deduplicated
+
+
+def _publish_heart_rate_days(db, storage, participant_id, write_dates, provenance):
+    published = 0
+    deduplicated = 0
+    for local_day in sorted(write_dates):
+        identities = load_heart_rate_day_identities(
+            db, participant_id=participant_id, local_day=local_day
+        )
+        rows = read_current_source_rows(
+            db,
+            storage,
+            metric=PartitionMetric.HEART_RATE,
+            identities=identities,
+            measurement_digest=_measurement_digest,
+        )
+        reconciled, _ = _canonicalize_metric(PartitionMetric.HEART_RATE, rows)
+        counts = Counter(row.sample_time_utc for row in rows)
+        deduplicated += sum(
+            counts[row.sample_time_utc] - 1 for row in reconciled.get(local_day, ())
+        )
+        published += _write_metric_partitions(
+            db,
+            storage,
+            participant_id,
+            PartitionMetric.HEART_RATE,
+            identities,
+            reconciled,
+            {local_day},
+            set(reconciled) | {local_day},
+            provenance,
+        )
+    return published, deduplicated
+
+
+def _write_metric_partitions(
+    db,
+    storage,
+    participant_id,
+    metric,
+    identities,
+    reconciled,
+    write_dates,
+    context_dates,
+    provenance,
+):
     _validate_metric_rows(metric, reconciled)
     current_pointers = _load_current_pointers(db, participant_id, metric, write_dates)
     context_pointers = _load_current_pointers(
@@ -531,7 +707,7 @@ def _publish_metric(
         {**context_pointers, **current_pointers},
         write_dates,
     )
-    return len(published_by_date), deduplicated + canonical_deduplicated
+    return len(published_by_date)
 
 
 def _load_identities(

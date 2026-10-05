@@ -1,6 +1,6 @@
 # Security boundaries
 
-Fieldwork is a local synthetic demonstration and lab package. Its controls are
+Fieldwork includes a local synthetic demonstration and an opt-in Google integration. Its controls are
 implemented application boundaries, not a statement of clinical, regulatory,
 or institutional approval.
 
@@ -62,14 +62,21 @@ geometry uses style attributes; removing that allowance would break the rendered
 measurement view. Caddy has no access log output.
 
 Production configuration rejects demo mode, insecure cookies, non-HTTPS allowed
-origins, the default local database URL, and live Google enablement. It does not
-turn the controlled Google v4 mapper into an OAuth or collection integration.
+origins, the default local database URL, and incomplete Google OAuth/encryption
+configuration. Real Google collection cannot run in demo mode.
 
 ## Limits and required lab work
 
 The synthetic consent record is not institutional consent or study approval. No
-email delivery service, SSO, live Google OAuth/linking/token storage/transport,
-or real Google Takeout support exists in this build. The application makes no
+email delivery service, SSO, or real Google Takeout support exists in this build.
+Google linking stores only encrypted refresh credentials; access tokens remain in
+memory. The encryption key must be preserved outside database backups. A connected
+health identity is privately reserved to one participant even after disconnect.
+The app checks versioned lab-supplied consent before real collection and checks
+current consent separately for each researcher study. Google callbacks are bound
+to a one-time state, PKCE verifier, session and connection generation, and redirect
+to a clean application URL without exposing tokens. The default server commands
+and Caddy configuration suppress access logs, including callback query strings. The application makes no
 clinical or compliance claim.
 
 Before real-participant use, establish approved consent and withdrawal workflows,

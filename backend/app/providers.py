@@ -1,9 +1,4 @@
-"""Synthetic provider and explicitly bounded Google Health v4 adapter boundary.
-
-The application has no OAuth token storage or interactive authorization flow.
-The separate ``app.google_probe`` operator diagnostic supplies an in-memory,
-one-day read-only transport while the application integration remains disabled.
-"""
+"""Bounded Google Health v4 mapping and pagination, plus the explicit mock provider."""
 
 from __future__ import annotations
 
@@ -12,6 +7,7 @@ import json
 import math
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -89,6 +85,7 @@ class GoogleHealthV4Adapter:
     max_pages: int = 100
     max_page_response_bytes: int = _MAX_PAGE_RESPONSE_BYTES
     max_total_points: int = _MAX_TOTAL_POINTS
+    before_page: Callable[[], None] | None = None
 
     def require_available(self) -> None:
         if not self.enabled:
@@ -148,6 +145,8 @@ class GoogleHealthV4Adapter:
         seen_page_tokens: set[str] = set()
         points: list[dict[str, Any]] = []
         for page_number in range(self.max_pages):
+            if self.before_page is not None:
+                self.before_page()
             params: dict[str, str | int] = {
                 "filter": filter_expression,
                 "pageSize": _PAGE_SIZE_BY_TYPE[data_type],

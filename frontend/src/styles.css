@@ -394,3 +394,16 @@ p.form-error { color: var(--fw-danger-text); font-size: .86rem; }
   .sleep-session header { align-items: start; flex-direction: column; gap: 3px; }
   .detail-panel, .research-daily-panel, .comparison-series, .receipt-history, .export-history, .audit-panel { padding: 15px; }
 }
+
+/* Consent and account connection use the existing Carbon product language. */
+.study-consent-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 75ch; padding: 1.5rem; border-inline-start: 2px solid var(--fw-border-strong); background: var(--fw-surface-soft); margin-block: 1rem; }
+.study-consent-editor { margin-top: 2rem; max-width: 58rem; }
+.google-source-panel { max-width: 52rem; }
+.google-permissions { display: flex; flex-wrap: wrap; gap: 1rem 3rem; margin-block: 1rem; }
+.google-permissions dt { color: var(--fw-muted); font-size: .875rem; }
+.google-permissions dd { margin: .25rem 0 0; }
+.source-actions, .disconnect-action { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: 1rem; }
+.consent-action .cds--checkbox-wrapper { margin-block: 1rem; }
+
+.google-source-panel .status-pill { justify-self: start; }
+.google-source-panel > p { margin-block: .5rem; }

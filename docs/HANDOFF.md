@@ -13,6 +13,14 @@ Fresh database, four-role HTTP and actual browser acceptance passed. Two earlier
 native backup/restore rehearsals are also verified. This is a synthetic local
 application; the real-provider and lab-deployment limits below remain explicit.
 
+**October 4 Google integration update:** the root checkout now includes the opt-in
+connection, encrypted grants, study consent and sync implementation. Verification:
+359 backend tests, 84 frontend tests and the production build passed. See
+[the current validation record](VALIDATION.md#october-4-2026--google-application-integration).
+The running native demonstration was not migrated or restarted; its earlier
+runtime and the new opt-in source code are distinct. Live in-app OAuth and lab
+container deployment remain to be verified.
+
 ## Open the local demonstration
 
 The native launcher defaults to [http://127.0.0.1:5180](http://127.0.0.1:5180),
@@ -101,11 +109,13 @@ log](review-log.md) records the staged independent reviews. Historical benchmark
 artifacts are preserved separately from the fresh operational/final demonstration;
 they are not a claim that historical rows were rewritten after later fixes.
 
-Live Google OAuth, account linking, token storage, HTTP transport, and worker sync
-are **unimplemented**. A controlled Google Health v4 mapping/pagination boundary
-exists, but adding credentials alone will not enable a live connection. Real
-Google Takeout archives are unsupported and unverified. The only accepted upload
-format is the documented synthetic fixture in nonproduction demo mode.
+Google application OAuth, encrypted refresh grants, personal-account linking,
+versioned study consent, background sync and patient controls are now implemented
+as an opt-in integration. The existing native demo remains disconnected from real
+Google data. See [Google setup](GOOGLE_HEALTH_SETUP.md#application-connection-implemented-opt-in)
+for configuration, the application callback, test evidence and remaining live
+verification. Real Google Takeout archives remain unsupported; uploads still accept
+only the documented synthetic fixture in nonproduction demo mode.
 
 The lab deployment package has static validation only on this host. Container
 build/run, PostgreSQL 16 container recovery, a public HTTPS deployment, and live

@@ -87,10 +87,11 @@ that the account contains Fitbit/Google Health data.
   into a multi-year study. Device reassignment must not reuse a former patient's
   account or history. Export required research-account data before expiration.
 
-The current Fieldwork application has coded participants and study-scoped access,
-but its consent grant path is explicitly a synthetic demo. The proposed real
-consent and assisted enrollment workflow still needs the lab's actual study
-requirements before participant launch.
+Fieldwork now implements personal Google/Fitbit connections alongside separate
+dashboard accounts, coded participants, study-scoped access and versioned
+lab-supplied consent. The lab must supply its actual approved document before
+real collection. Assisted enrollment uses the normal invitation flow; staff do
+not collect Google passwords or silently authorize for participants.
 
 For participant research, both account paths require the applicable review-board
 approval or waiver and Google's health-research attestation; Google OAuth consent

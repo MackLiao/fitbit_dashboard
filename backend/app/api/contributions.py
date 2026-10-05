@@ -6,9 +6,18 @@ import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session as OrmSession
 
 from app.api.dependencies import AuthContext, csrf_auth, current_auth
@@ -17,6 +26,8 @@ from app.db import DatabaseSession
 from app.jobs import cancel_source_jobs, create_import_job, create_source_sync_job
 from app.models import (
     ContributionKind,
+    GoogleGrant,
+    GoogleOAuthAttempt,
     IngestionJob,
     JobKind,
     JobStatus,
@@ -73,7 +84,16 @@ def _require_collection_authorization(db: OrmSession, participant_id: uuid.UUID)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 
-def _source_status(source: SourceConnection) -> SourceStatusResponse:
+def _source_status(source: SourceConnection, db: OrmSession | None = None) -> SourceStatusResponse:
+    from app.google_connection import SCOPE_BY_METRIC
+
+    grant = (
+        db.get(GoogleGrant, source.id)
+        if db is not None
+        and source.provider == SourceProvider.GOOGLE_HEALTH
+        and source.status != SourceConnectionStatus.DISCONNECTED
+        else None
+    )
     return SourceStatusResponse(
         id=source.id,
         provider=source.provider,
@@ -83,6 +103,11 @@ def _source_status(source: SourceConnection) -> SourceStatusResponse:
         last_synced_at=source.last_synced_at,
         last_error_code=source.last_error_code,
         disconnected_at=source.disconnected_at,
+        granted_metrics=[
+            metric for metric, scope in SCOPE_BY_METRIC.items() if grant and scope in grant.scopes
+        ],
+        backfill_complete=grant.backfill_complete if grant else None,
+        history_next_date=grant.history_next if grant else None,
     )
 
 
@@ -114,11 +139,10 @@ def provider_status(
     return ProviderAvailabilityResponse(
         demo_mode=enabled,
         mock_available=enabled,
-        live_google_available=False,
-        synthetic_notice=(
-            "Synthetic demonstration only. Mock sources are not Google accounts; live Google "
-            "OAuth transport is not wired in this build."
+        live_google_available=bool(
+            request.app.state.settings.google_health_enabled and not enabled
         ),
+        synthetic_notice=("Synthetic demonstration only. Mock sources are not Google accounts."),
     )
 
 
@@ -237,7 +261,7 @@ def list_sources(
         .where(SourceConnection.participant_id == participant.id)
         .order_by(SourceConnection.created_at)
     )
-    return [_source_status(source) for source in sources]
+    return [_source_status(source, db) for source in sources]
 
 
 @router.post(
@@ -294,12 +318,14 @@ def connect_mock_source(
         queued = create_source_sync_job(
             db, participant.id, source.id, requested_by_user_id=auth.user.id
         )
-    return SourceConnectResponse(source=_source_status(source), job=job_receipt(queued))
+    return SourceConnectResponse(source=_source_status(source, db), job=job_receipt(queued))
 
 
 @router.post("/sources/{source_id}/disconnect", response_model=SourceStatusResponse)
 def disconnect_source(
     source_id: uuid.UUID,
+    request: Request,
+    background_tasks: BackgroundTasks,
     db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
 ) -> SourceStatusResponse:
@@ -329,11 +355,30 @@ def disconnect_source(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Source connection was not found."
         )
+    if source.provider == SourceProvider.GOOGLE_HEALTH:
+        from app.google_connection import (
+            GoogleConnectionError,
+            decrypt_secret,
+            revoke_refresh_token,
+        )
+
+        grant = db.get(GoogleGrant, source.id)
+        if grant:
+            try:
+                token = decrypt_secret(
+                    request.app.state.settings, str(source.id), grant.encrypted_refresh_token
+                )
+                background_tasks.add_task(revoke_refresh_token, token)
+            except GoogleConnectionError:
+                pass
+            db.delete(grant)
+        db.execute(delete(GoogleOAuthAttempt).where(GoogleOAuthAttempt.source_id == source.id))
+        source.generation = uuid.uuid4()
     source.status = SourceConnectionStatus.DISCONNECTED
     source.next_sync_at = None
     source.disconnected_at = disconnected_at
     source.last_error_code = "source_disconnected"
-    return _source_status(source)
+    return _source_status(source, db)
 
 
 @router.post(
@@ -345,7 +390,6 @@ def sync_source_now(
     db: DatabaseSession,
     auth: AuthContext = Depends(csrf_auth),
 ) -> JobReceipt:
-    _require_synthetic_mode(request)
     participant = _owned_participant(db, auth)
     _require_collection_authorization(db, participant.id)
     source = db.scalar(
@@ -358,6 +402,16 @@ def sync_source_now(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Source connection was not found."
         )
+    if source.provider == SourceProvider.GOOGLE_HEALTH:
+        from app.api.google import require_google
+
+        require_google(request)
+        try:
+            assert_collection_authorized(db, participant.id, real=True)
+        except PublicationAuthorizationError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from None
+    else:
+        _require_synthetic_mode(request)
     if source.status != SourceConnectionStatus.ACTIVE:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Source connection is disconnected."

@@ -5,7 +5,9 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
+from cryptography.fernet import Fernet
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -51,6 +53,10 @@ class Settings(BaseSettings):
     google_oauth_client_secret: SecretStr | None = None
     google_oauth_redirect_uri: str | None = None
 
+    google_token_encryption_key: SecretStr | None = None
+    google_sync_interval_minutes: int = Field(default=30, ge=5, le=1440)
+    google_history_days: int = Field(default=1095, ge=1, le=1096)
+
     @model_validator(mode="after")
     def validate_security(self) -> Settings:
         if self.cookie_secure is None:
@@ -63,6 +69,46 @@ class Settings(BaseSettings):
         if self.public_web_origin not in self.allowed_origins:
             raise ValueError("public_web_origin must be one of allowed_origins.")
 
+        if self.google_health_enabled:
+            if self.demo_mode:
+                raise ValueError("Real Google collection cannot run in demo mode.")
+            if not all(
+                (
+                    self.google_oauth_client_id,
+                    self.google_oauth_client_secret,
+                    self.google_oauth_redirect_uri,
+                    self.google_token_encryption_key,
+                )
+            ):
+                raise ValueError(
+                    "Google collection requires OAuth configuration and an encryption key."
+                )
+            try:
+                Fernet(self.google_token_encryption_key.get_secret_value().encode())
+                callback = urlsplit(self.google_oauth_redirect_uri)
+                if (
+                    not callback.hostname
+                    or callback.query
+                    or callback.fragment
+                    or callback.username
+                    or callback.password
+                ):
+                    raise ValueError
+                if callback.path != "/api/patient/sources/google/callback":
+                    raise ValueError
+                if callback.scheme != "https" and not (
+                    self.app_env != "production"
+                    and callback.scheme == "http"
+                    and callback.hostname in {"127.0.0.1", "localhost"}
+                ):
+                    raise ValueError
+                if self.google_health_base_url != "https://health.googleapis.com/v4":
+                    raise ValueError
+            except Exception:
+                raise ValueError(
+                    "Google callback or encryption configuration is invalid."
+                ) from None
+
         if self.app_env == "production":
             if self.demo_mode:
                 raise ValueError("demo_mode must be disabled in production.")
@@ -72,11 +118,6 @@ class Settings(BaseSettings):
                 raise ValueError("production allowed_origins must use HTTPS.")
             if self.database_url == "postgresql+psycopg://fieldwork@127.0.0.1:5432/fieldwork":
                 raise ValueError("production requires an explicit DATABASE_URL.")
-            if self.google_health_enabled:
-                raise ValueError(
-                    "Google Health OAuth transport is not wired in this build; "
-                    "production cannot enable it."
-                )
         return self
 
 

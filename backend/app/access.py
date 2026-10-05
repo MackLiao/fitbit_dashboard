@@ -86,6 +86,18 @@ def latest_consent(db: OrmSession, enrollment_id: uuid.UUID) -> ConsentRecord | 
     )
 
 
+def real_consent_matches(study: Study, consent: ConsentRecord | None) -> bool:
+    return bool(
+        consent is not None
+        and consent.status == ConsentStatus.GRANTED
+        and study.consent_version
+        and not study.consent_version.startswith("demo-")
+        and study.consent_text
+        and consent.document_version == study.consent_version
+        and consent.document_text == study.consent_text
+    )
+
+
 def enrollment_has_active_sharing_consent(db: OrmSession, enrollment: Enrollment) -> bool:
     consent = latest_consent(db, enrollment.id)
     return bool(
@@ -95,6 +107,9 @@ def enrollment_has_active_sharing_consent(db: OrmSession, enrollment: Enrollment
         and enrollment.study.is_active
         and consent is not None
         and consent.status == ConsentStatus.GRANTED
+        and (
+            not enrollment.study.consent_version or real_consent_matches(enrollment.study, consent)
+        )
     )
 
 

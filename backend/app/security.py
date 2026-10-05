@@ -78,6 +78,7 @@ def issue_session(db: OrmSession, user: User, *, lifetime_minutes: int) -> Issue
 def lookup_active_session(db: OrmSession, token: str) -> Session | None:
     session = db.scalar(
         select(Session)
+        .execution_options(populate_existing=True)
         .options(joinedload(Session.user))
         .where(Session.token_hash == hash_token(token))
     )

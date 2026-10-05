@@ -31,7 +31,7 @@ def test_ready_requires_the_expected_schema_without_changing_liveness(app, clien
     assert ready.json() == {
         "status": "ready",
         "service": "fieldwork-api",
-        "schema_revision": "20260919_0008",
+        "schema_revision": "20261004_0009",
     }
     assert ready.headers["cache-control"] == "no-store"
 

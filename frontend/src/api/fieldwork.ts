@@ -77,9 +77,9 @@ export function createFieldworkApi(client: ApiClient) {
       sleep: (range: DateRange, options?: ScopeOptions) =>
         client.get<SleepSessions>('/patient/data/sleep', queryRange(range), options),
       participation: (options?: ScopeOptions) => client.get<PatientParticipation[]>('/patient/participation', undefined, options),
-      grantConsent: (enrollmentId: Id, options?: ScopeOptions) =>
+      grantConsent: (enrollmentId: Id, documentVersion = 'demo-nonproduction-v1', options?: ScopeOptions) =>
         client.post<PatientParticipation>(`/patient/enrollments/${path(enrollmentId)}/consent`, {
-          document_version: 'demo-nonproduction-v1',
+          document_version: documentVersion,
         }, options),
       setSharing: (enrollmentId: Id, enabled: boolean, options?: ScopeOptions) =>
         client.post<PatientParticipation>(`/patient/enrollments/${path(enrollmentId)}/sharing`, { enabled }, options),
@@ -97,6 +97,8 @@ export function createFieldworkApi(client: ApiClient) {
         return { ...response.data, duplicate: response.status === 200 }
       },
       sources: (options?: ScopeOptions) => client.get<SourceStatus[]>('/patient/sources', undefined, options),
+      authorizeGoogle: (options?: ScopeOptions) =>
+        client.post<{ authorization_url: string }>('/patient/sources/google/authorize', undefined, options),
       connectMock: (options?: ScopeOptions) => client.post<SourceConnect>('/patient/sources/mock/connect', undefined, options),
       disconnect: (sourceId: Id, options?: ScopeOptions) =>
         client.post<SourceStatus>(`/patient/sources/${path(sourceId)}/disconnect`, undefined, options),
@@ -185,7 +187,7 @@ export function createFieldworkApi(client: ApiClient) {
       studies: (options?: ScopeOptions) => client.get<Study[]>('/admin/studies', undefined, options),
       createStudy: (code: string, name: string, options?: ScopeOptions) =>
         client.post<Study>('/admin/studies', { code, name }, options),
-      updateStudy: (studyId: Id, changes: Partial<Pick<Study, 'name' | 'is_active'>>, options?: ScopeOptions) =>
+      updateStudy: (studyId: Id, changes: Partial<Pick<Study, 'name' | 'is_active' | 'consent_version' | 'consent_text'>>, options?: ScopeOptions) =>
         client.patch<Study>(`/admin/studies/${path(studyId)}`, changes, options),
       users: (options?: ScopeOptions) => client.get<AdminUser[]>('/admin/users', undefined, options),
       setUserActive: (userId: Id, isActive: boolean, options?: ScopeOptions) =>

@@ -2,6 +2,8 @@ import { Button, FileUploaderButton, InlineNotification } from '@carbon/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 
+import { GoogleSourcePanel } from './GoogleSourcePanel'
+
 import { ApiError } from '../../api/client'
 import { useApi } from '../../api/context'
 import type { JobReceipt, SourceStatus } from '../../api/types'
@@ -12,17 +14,17 @@ import { useReceiptPolling } from '../../lib/polling'
 import { formatUtcInstant } from '../../lib/time'
 
 function receiptSubject(receipt: JobReceipt): string {
-  return receipt.kind === 'sync_source' ? 'Mock historical sync' : 'Archive import'
+  return receipt.kind === 'sync_source' ? 'Source sync' : 'Archive import'
 }
 
 function receiptCopy(receipt: JobReceipt): string {
   const subject = receiptSubject(receipt)
-  if (receipt.status === 'queued') return `${subject} is waiting for the durable worker.`
-  if (receipt.status === 'running') return `${subject} is being processed by the durable worker.`
+  if (receipt.status === 'queued') return `${subject} is waiting to be processed.`
+  if (receipt.status === 'running') return `${subject} is being processed.`
   if (receipt.status === 'succeeded') return receipt.kind === 'sync_source'
-    ? 'The mock historical sync completed and stored records are ready to review.'
+    ? 'The source sync completed and stored records are ready to review.'
     : 'The archive import completed and stored records are ready to review.'
-  if (receipt.status === 'failed') return `${subject} failed; review the reported worker error.`
+  if (receipt.status === 'failed') return `${subject} could not finish; please try again or contact your study team.`
   return `${subject} was cancelled before completion.`
 }
 
@@ -127,21 +129,31 @@ export function PatientContributePage() {
   }
 
   const mockSource = sources.status === 'ready' ? sources.data.find((source) => source.provider === 'mock') ?? null : null
+  const googleSource = sources.status === 'ready' ? sources.data.find((source) => source.provider === 'google_health') ?? null : null
+  useEffect(() => {
+    if (googleSource?.status !== 'active') return
+    const timer = window.setInterval(() => setRefresh((value) => value + 1), 10_000)
+    return () => window.clearInterval(timer)
+  }, [googleSource?.status])
+  const showDemo = providers.status === 'ready' && providers.data.mock_available
   const connectionPending = actionPending?.startsWith('connect:') ?? false
   const archiveReceipt = currentReceipt?.kind === 'import_archive' ? currentReceipt : null
   const sourceReceipt = currentReceipt?.kind === 'sync_source' ? currentReceipt : null
 
   return (
     <section className="page" aria-labelledby="contribute-title">
-      <header className="page-header"><h1 id="contribute-title">Contribute</h1><p>Only the synthetic <code>fitbit-research-export/v1</code> demonstration ZIP is supported here. Live Google syncing and Google Takeout uploads are unavailable in this demonstration.</p></header>
+      <header className="page-header"><h1 id="contribute-title">Contribute</h1><p>Connect Fitbit to contribute the measurements you choose. Collection follows your study consent and sharing settings. Google Takeout uploads are not supported yet.</p></header>
       {message ? <InlineNotification className="action-message" kind="success" role="status" hideCloseButton title="Contribution update" subtitle={message} /> : null}
       {error ? <InlineNotification className="action-error" kind="error" role="alert" hideCloseButton title="Contribution action could not be completed" subtitle={error} /> : null}
       {pollError ? <InlineNotification className="action-error" kind="error" role="alert" hideCloseButton title="Receipt updates could not be refreshed" subtitle={pollError} /> : null}
+      {providers.status === 'loading' || sources.status === 'loading' ? <LoadingState label="Checking source availability" /> : null}{providers.status === 'error' ? <ErrorState message={providers.error.message} /> : null}{sources.status === 'error' ? <ErrorState message={sources.error.message} /> : null}
       <div className="contribute-grid">
-        <section className="panel action-panel" aria-labelledby="upload-title"><span className="panel-label">Synthetic archive</span><h2 id="upload-title">Upload an archive</h2><p>Use the supported local fixture. Archive fields never choose your participant identity.</p><Button kind="tertiary" size="sm" type="button" className="download-button" disabled={downloadPending} onClick={() => void downloadSample()}>{downloadPending ? 'Preparing sample…' : 'Download the sample ZIP'}</Button><form onSubmit={upload}><FileUploaderButton id="archive-file" labelText="ZIP archive" accept={['.zip', 'application/zip', 'application/x-zip-compressed']} onChange={chooseFile} disableLabelChanges />{file ? <p className="selected-archive" role="status">Selected archive: <span>{file.name}</span></p> : null}<Button type="submit" disabled={!file || uploadPending}>{uploadPending ? 'Submitting archive…' : 'Upload archive'}</Button></form>{archiveReceipt ? <Receipt receipt={archiveReceipt} duplicate={submitted?.duplicate} /> : null}</section>
-        <section className="panel action-panel" aria-labelledby="source-title"><span className="panel-label">Automatic collection</span><h2 id="source-title">Mock source</h2>{providers.status === 'loading' || sources.status === 'loading' ? <LoadingState label="Checking source availability" /> : null}{providers.status === 'error' ? <ErrorState message={providers.error.message} /> : null}{sources.status === 'error' ? <ErrorState message={sources.error.message} /> : null}{providers.status === 'ready' && sources.status === 'ready' ? <><p>{providers.data.synthetic_notice}</p>{mockSource?.status === 'active' ? <SourceControl source={mockSource} pending={actionPending} onAction={mutateSource} /> : mockSource ? <div className="source-control"><StatusPill status={mockSource.status} /><p>{mockSource.disconnected_at ? `Disconnected ${formatUtcInstant(mockSource.disconnected_at)}.` : 'This source is not currently collecting data.'}</p>{mockSource.last_error_code ? <p className="form-error">Latest source state: {mockSource.last_error_code}</p> : null}<Button type="button" disabled={!providers.data.mock_available || actionPending !== null} onClick={() => void mutateSource('connect', mockSource)}>{connectionPending ? 'Reconnecting mock source…' : 'Reconnect mock source'}</Button></div> : <Button type="button" disabled={!providers.data.mock_available || actionPending !== null} onClick={() => void mutateSource('connect')}>{connectionPending ? 'Connecting mock source…' : 'Connect mock source'}</Button>}<p className="source-note">The deterministic mock source replays historical fixtures. A sync requested now changes the real source/job state but does not mean measurements are dated today.</p>{sourceReceipt ? <Receipt receipt={sourceReceipt} /> : null}</> : null}</section>
+        {showDemo ? <section className="panel action-panel" aria-labelledby="upload-title"><span className="panel-label">Synthetic archive</span><h2 id="upload-title">Upload an archive</h2><p>Use the supported local fixture. Archive fields never choose your participant identity.</p><Button kind="tertiary" size="sm" type="button" className="download-button" disabled={downloadPending} onClick={() => void downloadSample()}>{downloadPending ? 'Preparing sample…' : 'Download the sample ZIP'}</Button><form onSubmit={upload}><FileUploaderButton id="archive-file" labelText="ZIP archive" accept={['.zip', 'application/zip', 'application/x-zip-compressed']} onChange={chooseFile} disableLabelChanges />{file ? <p className="selected-archive" role="status">Selected archive: <span>{file.name}</span></p> : null}<Button type="submit" disabled={!file || uploadPending}>{uploadPending ? 'Submitting archive…' : 'Upload archive'}</Button></form>{archiveReceipt ? <Receipt receipt={archiveReceipt} duplicate={submitted?.duplicate} /> : null}</section> : null}
+        {showDemo ? <section className="panel action-panel" aria-labelledby="source-title"><span className="panel-label">Automatic collection</span><h2 id="source-title">Mock source</h2>{providers.status === 'ready' && sources.status === 'ready' ? <><p>{providers.data.synthetic_notice}</p>{mockSource?.status === 'active' ? <SourceControl source={mockSource} pending={actionPending} onAction={mutateSource} /> : mockSource ? <div className="source-control"><StatusPill status={mockSource.status} /><p>{mockSource.disconnected_at ? `Disconnected ${formatUtcInstant(mockSource.disconnected_at)}.` : 'This source is not currently collecting data.'}</p>{mockSource.last_error_code ? <p className="form-error">Latest source state: {mockSource.last_error_code}</p> : null}<Button type="button" disabled={!providers.data.mock_available || actionPending !== null} onClick={() => void mutateSource('connect', mockSource)}>{connectionPending ? 'Reconnecting mock source…' : 'Reconnect mock source'}</Button></div> : <Button type="button" disabled={!providers.data.mock_available || actionPending !== null} onClick={() => void mutateSource('connect')}>{connectionPending ? 'Connecting mock source…' : 'Connect mock source'}</Button>}<p className="source-note">The deterministic mock source replays historical fixtures. A sync requested now changes the real source/job state but does not mean measurements are dated today.</p>{sourceReceipt ? <Receipt receipt={sourceReceipt} /> : null}</> : null}</section> : null}
+        {providers.status === 'ready' && !providers.data.demo_mode && sources.status === 'ready' ? <GoogleSourcePanel available={providers.data.live_google_available} source={googleSource} pending={actionPending} onAction={mutateSource} /> : null}
+
       </div>
-      <section className="panel receipt-history" aria-labelledby="history-title"><span className="panel-label">Durable receipt history</span><h2 id="history-title">Archive and sync activity</h2>{contributions.status === 'loading' ? <LoadingState label="Loading contribution history" /> : null}{contributions.status === 'error' ? <ErrorState message={contributions.error.message} /> : null}{contributions.status === 'ready' && !contributions.data.length ? <EmptyState title="No contribution receipts">Submit a supported synthetic archive to create a durable receipt.</EmptyState> : null}{contributions.status === 'ready' && contributions.data.length ? <div className="receipt-list">{contributions.data.map((receipt) => <Receipt key={receipt.id} receipt={receipt} />)}</div> : null}</section>
+      <section className="panel receipt-history" aria-labelledby="history-title"><span className="panel-label">Contribution history</span><h2 id="history-title">Archive and sync activity</h2>{contributions.status === 'loading' ? <LoadingState label="Loading contribution history" /> : null}{contributions.status === 'error' ? <ErrorState message={contributions.error.message} /> : null}{contributions.status === 'ready' && !contributions.data.length ? <EmptyState title="No contribution receipts">Connect a source or submit a supported archive to see your contribution history.</EmptyState> : null}{contributions.status === 'ready' && contributions.data.length ? <div className="receipt-list">{contributions.data.map((receipt) => <Receipt key={receipt.id} receipt={receipt} />)}</div> : null}</section>
     </section>
   )
 }
