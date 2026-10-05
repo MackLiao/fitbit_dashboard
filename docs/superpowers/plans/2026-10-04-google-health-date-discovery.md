@@ -61,5 +61,16 @@ specification and quality reviews both approved the final change.
   credential installer. Socket tests used localhost and fake credentials.
 - The 41 discovery tests passed again after the final HTTP-status guard change.
 - Ruff lint, formatting, and diff checks passed.
-- The live three-year search remains pending a fresh account authorization;
-  unit-test results do not establish populated account data.
+
+## Live search verification
+
+After fresh account authorization, the live search completed on October 4
+Pacific time (October 5 UTC) with exit status 0. Google returned a linked health
+identity and granted all three read scopes. Reconciled Google-wearables samples
+were found and validated for steps (two records), heart rate (five records), and
+sleep (five records). This establishes compatibility for the 12 sampled records;
+it is not an exhaustive import or a claim about the newest available dates.
+The process exited and discarded its in-memory grant. No raw response, health
+value, identifier, sampled date, or token was saved to these repository notes,
+and no application data was published. A prior Google consent-page 400 was
+followed by successful authorization; its specific cause was not established.

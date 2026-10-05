@@ -131,7 +131,16 @@ exit status 2 / partial, as designed for an empty day. This verifies client
 credentials, authorization, linked identity, and endpoint access. It does not
 verify the schema of populated records or establish that other dates are empty.
 No tokens or raw responses were retained or observations published to the app.
-The next check needs a date known to contain data in the authorized test account.
+Because the operator did not know a populated date, a subsequent bounded search
+was implemented and reviewed at `d986094`. Fresh authorization completed on
+October 4 Pacific time (October 5 UTC). The linked identity and all three scopes
+were verified, and all three Google-wearables streams returned populated samples:
+two steps records, five heart-rate records, and five sleep records. All 12 passed
+the current schema mappers; the search returned exit status 0 / complete.
+This is sample verification, not a complete historical import or proof of the
+newest available date. No raw responses, health values, account identifiers,
+sampled dates, or tokens are stored in these repository notes. No observations
+were published into the application.
 
 ## Application integration follow-through (reviewed, not implemented)
 
@@ -174,5 +183,5 @@ Launch still requires the lab's approved consent/version and collection/retentio
 policy, deployment callback and key custody, and final backfill dates. Those inputs
 do not prevent code preparation. The operator-supplied client was reconstructed
 locally at their explicit request, validated, and installed privately. Client
-authorization and real endpoint access are now verified; populated-record schema
-verification and application sync are still pending.
+authorization, real endpoint access, and the observed populated-record schemas
+are now verified. Application sync is still pending.
