@@ -497,8 +497,12 @@ class LoopbackCallbackServer:
                         raise
                     except GoogleProbeCallbackError:
                         self._write_browser_response(connection, accepted=False)
-                        self.close()
-                        raise
+                        if self._remaining_time() <= 0:
+                            self.close()
+                            raise GoogleProbeCallbackError(
+                                "Google authorization callback expired."
+                            ) from None
+                        continue
                     self._write_browser_response(connection, accepted=True)
                     self._consumed = True
                     self.close()
@@ -524,7 +528,10 @@ class LoopbackCallbackServer:
         host_values = [line[5:].strip() for line in lines[1:] if line.lower().startswith("host:")]
         if host_values != [f"{_CALLBACK_HOST}:{self._port}"]:
             raise GoogleProbeCallbackError("Google authorization callback host is invalid.")
-        parsed = urlsplit(target)
+        try:
+            parsed = urlsplit(target)
+        except ValueError:
+            raise GoogleProbeCallbackError("Google authorization callback is invalid.") from None
         if parsed.scheme or parsed.netloc or parsed.path != _CALLBACK_PATH or parsed.fragment:
             raise GoogleProbeCallbackError("Google authorization callback path is invalid.")
         try:
@@ -578,7 +585,7 @@ class LoopbackCallbackServer:
         body = (
             b"Authorization complete. You can return to the terminal."
             if accepted
-            else b"Authorization callback was not accepted. Return to the terminal."
+            else b"Authorization callback was not accepted. Use the latest sign-in link."
         )
         response = (
             f"HTTP/1.1 {status}\r\n"

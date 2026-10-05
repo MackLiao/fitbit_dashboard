@@ -81,8 +81,12 @@ log callback query strings, codes, tokens, or response bodies. The browser resul
 page contains static text only with no-store and no-referrer headers. Enforce a
 bounded wait, bounded HTTP responses, fixed Google endpoints, timeouts, and no
 redirect following for authenticated requests. Suppress transport exception text
-that could echo request credentials. Stop the listener on success, cancellation,
-timeout, or failure. Tokens remain in memory for this diagnostic only.
+that could echo request credentials. Stop the listener on success, cancellation
+with the current valid state, explicit local cancellation, timeout, or fatal
+listener failure. Reject stale or malformed callbacks with a static private
+response while continuing to wait for the current valid callback under the same
+absolute deadline; rejected requests must not terminate or prolong the attempt.
+Tokens remain in memory for this diagnostic only.
 
 Request only read scopes for activity, health measurements, and sleep. A partial
 grant is reported per metric; never claim the declined stream was checked. Call

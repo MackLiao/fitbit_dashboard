@@ -94,6 +94,33 @@ accepted authorization callback. No Google Health data was read; live credential
 identity, API access, and observed-schema verification remain pending a new
 account-holder authorization attempt. The application's live sync remains disabled.
 
+## Callback recovery correction, October 4
+
+The operator completed Google consent using an older authorization link after a
+new diagnostic had started. Its state did not match the current listener. The
+listener correctly rejected that callback, but incorrectly terminated the current
+attempt as well; the subsequent browser could no longer connect. No returned code
+was exchanged and no health records were read. Retain state/PKCE validation and
+the absolute deadline; do not accept, replay, persist, or publish obsolete callback
+codes. Reject malformed or stale requests with a static private response, then
+continue waiting for the current valid callback. A cancellation carrying the
+current valid state, explicit local cancellation, deadline, or successful callback
+still terminates the attempt. Browser text should direct users to the latest link.
+
+- [x] Add failing regression coverage for a stale callback followed by the current
+  valid callback, unrelated requests, and rejection without extending the deadline.
+- [x] Apply the narrow callback-recovery fix and update the diagnostic setup guide.
+  Preserve all token, scope, identity, state, PKCE, and read-only boundaries.
+- [x] Obtain Terra implementation plus Astra specification and quality reviews,
+  run focused tests/lint, and integrate into the main checkout.
+- [ ] Start one fresh manual-link attempt with a 15-minute callback window. Share
+  only that current link; keep it running while the operator completes consent.
+
+Terra established eight failing recovery cases before the fix. All 49 diagnostic
+tests now pass, independently verified by the parent and specification reviewer.
+Lint, touched-file formatting, and diff checks pass. Both Astra reviews approved.
+Only synthetic fixtures and localhost sockets were used for these checks.
+
 ## Application integration follow-through (reviewed, not implemented)
 
 The standalone diagnostic does not activate application sync. A source audit

@@ -125,6 +125,12 @@ new local client. Enable the Google Health API in that project and authorize
 only an account that the project permits for testing; do not add client values
 or test-user addresses to repository files.
 
+Each diagnostic run creates a new authorization session. Complete consent only
+from the latest sign-in link opened for the currently running diagnostic. A
+callback from an older link is declined in the browser and does not stop the
+current wait or exchange its code; return to the latest link to finish the
+current session.
+
 ## Current boundary
 
 This diagnostic is an operator-only verification boundary. Fieldwork's

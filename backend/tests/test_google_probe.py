@@ -560,26 +560,114 @@ def test_loopback_callback_accepts_one_exact_state_code_and_emits_static_private
 
 
 @pytest.mark.parametrize(
-    ("target", "host"),
+    ("target", "host", "private_values"),
     [
-        (f"/unexpected?state={STATE}&code=code-sentinel", None),
-        (f"/oauth/callback?state={STATE}&state=again&code=code-sentinel", None),
-        (f"/oauth/callback?state={STATE}&code=code-sentinel&code=again", None),
-        ("/oauth/callback?code=code-sentinel", None),
-        ("/oauth/callback?state=wrong-state&code=code-sentinel", None),
-        (f"/oauth/callback?state={STATE}&code=code-sentinel", "localhost"),
+        (f"/unexpected?state={STATE}&code=code-sentinel", None, (STATE, "code-sentinel")),
+        (
+            f"/oauth/callback?state={STATE}&state=again&code=code-sentinel",
+            None,
+            (STATE, "code-sentinel"),
+        ),
+        (
+            f"/oauth/callback?state={STATE}&code=code-sentinel&code=again",
+            None,
+            (STATE, "code-sentinel"),
+        ),
+        ("/oauth/callback?code=code-sentinel", None, ("code-sentinel",)),
+        (
+            "/oauth/callback?state=stale-state-sentinel&code=stale-code-sentinel",
+            None,
+            ("stale-state-sentinel", "stale-code-sentinel"),
+        ),
+        (
+            "/oauth/callback?state=stale-state-sentinel&error=access_denied",
+            None,
+            ("stale-state-sentinel",),
+        ),
+        ("http://[", None, ()),
+        (
+            f"/oauth/callback?state={STATE}&code=code-sentinel",
+            "localhost",
+            (STATE, "code-sentinel"),
+        ),
     ],
 )
-def test_loopback_callback_rejects_bad_path_duplicate_parameters_and_host(
-    target: str, host: str | None
+def test_loopback_callback_rejects_bad_requests_and_keeps_waiting_for_the_current_callback(
+    target: str, host: str | None, private_values: tuple[str, ...]
 ) -> None:
     with LoopbackCallbackServer(expected_state=STATE, timeout_seconds=1, port=0) as listener:
         result: queue.Queue[object] = queue.Queue()
         worker = _run_wait(listener, result)
-        _request_callback(listener.port, target, host=host)
+        rejected = _request_callback(listener.port, target, host=host)
+
+        assert b"400 Bad Request" in rejected
+        assert b"latest sign-in link" in rejected
+        assert not listener.closed
+        assert worker.is_alive()
+        for private_value in private_values:
+            assert private_value.encode() not in rejected
+
+        accepted = _request_callback(
+            listener.port, f"/oauth/callback?state={STATE}&code=current-code-sentinel"
+        )
         worker.join(timeout=1)
 
-        assert isinstance(result.get_nowait(), GoogleProbeCallbackError)
+        assert not worker.is_alive()
+        assert result.get_nowait() == "current-code-sentinel"
+        assert b"200 OK" in accepted
+
+    assert listener.closed
+
+
+def test_loopback_callback_current_state_cancellation_closes_the_listener() -> None:
+    with LoopbackCallbackServer(expected_state=STATE, timeout_seconds=1, port=0) as listener:
+        result: queue.Queue[object] = queue.Queue()
+        worker = _run_wait(listener, result)
+        rejected = _request_callback(
+            listener.port, f"/oauth/callback?state={STATE}&error=access_denied"
+        )
+        worker.join(timeout=1)
+
+        assert not worker.is_alive()
+        assert isinstance(result.get_nowait(), GoogleProbeCancelled)
+        assert b"400 Bad Request" in rejected
+        assert STATE.encode() not in rejected
+
+    assert listener.closed
+
+
+def test_loopback_callback_rejection_does_not_extend_its_absolute_deadline() -> None:
+    class ControlledMonotonic:
+        value = 0.0
+
+        def __call__(self) -> float:
+            return self.value
+
+    clock = ControlledMonotonic()
+    with LoopbackCallbackServer(
+        expected_state=STATE,
+        timeout_seconds=1,
+        monotonic=clock,
+        port=0,
+    ) as listener:
+        result: queue.Queue[object] = queue.Queue()
+        worker = _run_wait(listener, result)
+        rejected = _request_callback(
+            listener.port,
+            "/oauth/callback?state=stale-state-sentinel&code=stale-code-sentinel",
+        )
+
+        assert b"400 Bad Request" in rejected
+        assert not listener.closed
+        clock.value = 2.0
+        worker.join(timeout=0.5)
+
+        assert not worker.is_alive()
+        outcome = result.get_nowait()
+        assert isinstance(outcome, GoogleProbeCallbackError)
+        assert "expired" in str(outcome)
+
+    assert listener.closed
 
 
 def test_loopback_callback_cancellation_and_expiry_close_the_listener() -> None:
