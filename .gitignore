@@ -15,3 +15,6 @@ playwright-report/
 *.egg-info/
 
 .pnpm-store/
+
+# Site-specific operational record with private host and account details.
+/docs/LAB_DEPLOYMENT.md
